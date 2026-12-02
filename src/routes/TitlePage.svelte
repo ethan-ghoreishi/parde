@@ -7,7 +7,7 @@
   import { formatDay, ago, runtime } from '../lib/format';
   import { EXPECTATIONS } from '../lib/taste';
   import { premise } from '../lib/discover';
-  import { questionsFor, reflectPrompt, reviewPrompt, recapPrompt, finishedAll, ASSISTANTS, type ReviewOptions } from '../lib/handoff';
+  import { questionFor, reflectPrompt, reviewPrompt, recapPrompt, finishedAll, ASSISTANTS, type ReviewOptions } from '../lib/handoff';
   import { toast, undoable, errorText, copy } from '../lib/ui.svelte';
   import { go, personHref } from '../lib/router.svelte';
   import { now } from '../lib/db';
@@ -161,6 +161,7 @@
 
   // ----- After watching: a review or a deeper look, written by an assistant of your choice -----
   let mode = $state<'review' | 'reflect'>('review');
+  let turn = $state(0);
   let opts = $state<ReviewOptions>({ length: 'short', spoilers: false });
   const reflectable = $derived(!!t && (t.status === 'watched' || t.status === 'watching' || t.rating !== undefined));
   const prompt = $derived.by(() => {
@@ -314,9 +315,10 @@
           {#if reflectable}
             <p class="small muted" style="margin-bottom: 0.4rem">What was it about for you? Tap any that fit.</p>
             <Themes title={t} />
-            <ul class="questions small muted">
-              {#each questionsFor(t.id, finished) as q}<li>{q}</li>{/each}
-            </ul>
+            <div class="talk">
+              <p><span class="small muted">{partnerQ.value ? 'For the two of you' : 'Something to think about'}</span><br />{questionFor(t.id, finished, turn)}</p>
+              <button class="small ghost" onclick={() => turn++}>Another</button>
+            </div>
           {/if}
           <label class="sr-only" for="note">Your notes</label>
           <textarea id="note" value={note ?? t.note ?? ''} oninput={(e) => { note = e.currentTarget.value; onNote(); }} onblur={saveNote} placeholder={ahead ? 'Who told you about it, why it caught your eye…' : 'A few words are enough: moments, arguments you had about it, what it made you think…'}></textarea>
@@ -433,7 +435,8 @@
   .next { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .next-ep { font-size: 1.1rem; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 2rem; }
-  .questions { margin: 0.75rem 0; padding-left: 1.2rem; }
+  .talk { display: flex; gap: 0.5rem; align-items: flex-start; justify-content: space-between; margin: 0.75rem 0; padding: 0.6rem 0.75rem; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 8px; }
+  .talk p { margin: 0; }
   .assist { display: grid; gap: 0.6rem; margin-top: 0.75rem; }
   .assist pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); padding: 0.75rem; border-radius: 8px; max-height: 18rem; overflow: auto; }
   .spoil { margin: 0; gap: 0.35rem; color: var(--text); }
@@ -444,7 +447,7 @@
   .video iframe { width: 100%; height: 100%; border: 0; }
   .links { gap: 1rem; }
   @media (max-width: 860px) {
-    .cols { grid-template-columns: 1fr; gap: 0; }
+    .cols { grid-template-columns: minmax(0, 1fr); gap: 0; }
   }
   /* Phone: poster beside the title, everything else full width, so what to do next is on the first screen. */
   @media (max-width: 560px) {

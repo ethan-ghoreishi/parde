@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Dexie from 'dexie';
-  import { route } from './lib/router.svelte';
+  import { route, section } from './lib/router.svelte';
   import { ui, clock, toast, errorText } from './lib/ui.svelte';
   import { syncShows, reconcileShows, refreshFilms } from './lib/actions';
   import Search from './components/Search.svelte';
@@ -24,7 +24,8 @@
     { href: '#/discover', path: '/discover', label: 'Discover', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M15.5 8.5l-2 5-5 2 2-5z' },
   ];
 
-  const active = (p: string) => (p === '/' ? route.path === '/' : route.path.startsWith(p) || (p === '/discover' && route.path === '/taste'));
+  /** 'page' on the tab itself; 'true' on the tab a title, person or import was opened from */
+  const current = (p: string) => (section.tab !== p ? undefined : route.path === p ? 'page' : 'true');
   const names: Record<string, string> = { '/': 'Tonight', '/calendar': 'Calendar', '/library': 'Library', '/discover': 'Discover', '/taste': 'Your taste', '/settings': 'Settings & backup', '/import': 'Import' };
   $effect(() => {
     document.title = names[route.path] ? `${names[route.path]} · Parde` : 'Parde'; // title pages add their own
@@ -86,7 +87,7 @@
     </a>
     <nav class="top" aria-label="Main">
       {#each tabs as t}
-        <a href={t.href} aria-current={active(t.path) ? 'page' : undefined}>{t.label}</a>
+        <a href={t.href} aria-current={current(t.path)}>{t.label}</a>
       {/each}
     </nav>
     <div class="row actions">
@@ -94,8 +95,8 @@
         <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" /></svg>
         Add
       </button>
-      <a class="btn icon ghost" href="#/settings" aria-label="Settings and backup" aria-current={active('/settings') ? 'page' : undefined}>
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+      <a class="btn icon ghost gear" href="#/settings" aria-label="Settings and backup" aria-current={current('/settings')}>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M19.09 10.26 L21.48 10.47 L21.48 13.53 L19.09 13.74 L18.24 15.79 L19.78 17.62 L17.62 19.78 L15.79 18.24 L13.74 19.09 L13.53 21.48 L10.47 21.48 L10.26 19.09 L8.21 18.24 L6.38 19.78 L4.22 17.62 L5.76 15.79 L4.91 13.74 L2.52 13.53 L2.52 10.47 L4.91 10.26 L5.76 8.21 L4.22 6.38 L6.38 4.22 L8.21 5.76 L10.26 4.91 L10.47 2.52 L13.53 2.52 L13.74 4.91 L15.79 5.76 L17.62 4.22 L19.78 6.38 L18.24 8.21Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6" /></svg>
       </a>
     </div>
   </div>
@@ -137,7 +138,7 @@
 
 <nav class="bottom" aria-label="Main">
   {#each tabs as t}
-    <a href={t.href} aria-current={active(t.path) ? 'page' : undefined}>
+    <a href={t.href} aria-current={current(t.path)}>
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={t.icon} fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
       <span>{t.label}</span>
     </a>
@@ -164,7 +165,8 @@
   .brand { display: flex; align-items: center; gap: 0.5rem; text-decoration: none; color: var(--text); font-family: var(--serif); font-size: 1.35rem; font-weight: 600; }
   .top { display: flex; gap: 0.25rem; flex: 1; }
   .top a { color: var(--muted); text-decoration: none; padding: 0.4rem 0.8rem; border-radius: 999px; }
-  .top a[aria-current='page'] { color: var(--text); background: var(--surface-2); }
+  .top a[aria-current] { color: var(--text); background: var(--surface-2); }
+  .gear[aria-current] { color: var(--accent); background: var(--surface-2); }
   .actions { margin-left: auto; }
   /* position: relative keeps absolutely positioned descendants (sr-only labels) from widening the page. */
   main {
@@ -185,6 +187,6 @@
       padding-right: env(safe-area-inset-right);
     }
     .bottom a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: var(--nav-h); color: var(--muted); text-decoration: none; font-size: 0.75rem; }
-    .bottom a[aria-current='page'] { color: var(--accent); }
+    .bottom a[aria-current] { color: var(--accent); }
   }
 </style>

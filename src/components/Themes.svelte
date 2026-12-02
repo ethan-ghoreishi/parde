@@ -3,6 +3,7 @@
   import { live } from '../lib/live.svelte';
   import { changeThemes } from '../lib/actions';
   import { parseThemes } from '../lib/handoff';
+  import { toast, errorText } from '../lib/ui.svelte';
   import { counts } from '../lib/taste';
 
   /**
@@ -30,12 +31,17 @@
   );
   let custom = $state('');
 
-  const change = (f: (themes: string[]) => string[]) => (onchange ? onchange(f(chosen)) : changeThemes(title.id, f));
-  const toggle = (k: string) => change((ts) => (ts.includes(k) ? ts.filter((x) => x !== k) : [...ts, k]));
-  function addCustom() {
+  const change = async (f: (themes: string[]) => string[]) => (onchange ? onchange(f(chosen)) : changeThemes(title.id, f));
+  const toggle = (k: string) => change((ts) => (ts.includes(k) ? ts.filter((x) => x !== k) : [...ts, k])).catch((e) => toast(`Not saved: ${errorText(e)}`, 'error'));
+  async function addCustom() {
     const more = parseThemes(custom);
-    if (more.length) change((ts) => [...new Set([...ts, ...more])]);
-    custom = '';
+    if (!more.length) return;
+    try {
+      await change((ts) => [...new Set([...ts, ...more])]);
+      custom = '';
+    } catch (e) {
+      toast(`Not saved, your words are still here: ${errorText(e)}`, 'error'); // what you typed is kept to try again
+    }
   }
 </script>
 
@@ -46,8 +52,8 @@
   </div>
   <!-- Not a <form>: this sits inside the log-a-viewing form, and forms cannot nest. -->
   <div class="row add">
-    <label class="sr-only" for="theme-{uid}">Your own theme</label>
-    <input id="theme-{uid}" type="text" bind:value={custom} placeholder="Your own word, or paste “Themes: a; b”" autocomplete="off" enterkeyhint="done" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }} />
+    <label class="sr-only" for="theme-{uid}">Your own theme (or paste a review's “Themes:” line)</label>
+    <input id="theme-{uid}" type="text" bind:value={custom} placeholder="Add your own…" autocomplete="off" enterkeyhint="done" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } }} />
     <button type="button" class="small" disabled={!custom.trim()} onclick={addCustom}>Add</button>
   </div>
 </div>

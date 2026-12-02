@@ -3,27 +3,36 @@ import { code, type Progress } from './schedule';
 import { EXPECTATIONS, scoreText, makerAffinity, rated, mean, beforeWatching } from './taste';
 
 /** Reflection questions that work for almost anything; three are offered per title. */
-export const QUESTIONS = [
-  'What did it want you to believe about people, and do you?',
-  'Which choice by a character would you defend that others might not?',
-  'What was left unsaid, and why might that have been deliberate?',
-  'Whose point of view was missing?',
-  'What image or moment will you still remember in a year?',
-  'Did it earn its ending, or did it just stop?',
-  'What would change if it were set fifty years earlier or later?',
-  'Where did your sympathies shift, and what caused it?',
-  'What question does it leave you with about your own life?',
-  'Was the form (pace, framing, sound) saying something the story was not?',
-  'Which character is most like someone you know, and how?',
-  'If it is about one idea, what is that idea in a sentence?',
+/**
+ * Something to talk about after an evening's watching, not homework: one at a time, with another on request.
+ * `mid` ones are for a series you are partway through, `end` ones wait until you have seen it all; none says
+ * anything about the story, so none can spoil it.
+ */
+export const QUESTIONS: { q: string; when?: 'mid' | 'end' }[] = [
+  { q: 'Which moment would you happily watch again right now?' },
+  { q: 'Whose side are you on, and has that changed?' },
+  { q: 'Which character would you want at dinner, and which would you quietly avoid?' },
+  { q: 'Who does someone in it remind you of?' },
+  { q: 'What would you have done in their place?' },
+  { q: 'What does it get right about people that most stories miss?' },
+  { q: 'If you could ask the writers one thing, what would it be?' },
+  { q: 'What did the music, the light or the pace say that the words did not?' },
+  { q: 'Underneath the plot, what is it really about?' },
+  { q: 'What do you think happens next, and what are you hoping does not?', when: 'mid' },
+  { q: 'Who are you trusting least right now?', when: 'mid' },
+  { q: 'Which thread are you most impatient to see pay off?', when: 'mid' },
+  { q: 'Did the ending feel earned, or did it just stop?', when: 'end' },
+  { q: 'What will you still remember about it in a year?', when: 'end' },
+  { q: 'Who exactly would you tell to watch it, and who never?', when: 'end' },
+  { q: 'If it is about one idea, what is it, in a sentence?', when: 'end' },
 ];
 
-/** Questions about an ending wait until you have reached it. */
-export function questionsFor(id: string, finished = true, n = 3): string[] {
+/** The `turn`th question for a title: the same each visit, every one of its list before any comes round again. */
+export function questionFor(id: string, finished = true, turn = 0): string {
   let h = 0;
   for (const c of id) h = (h * 33 + c.charCodeAt(0)) >>> 0;
-  const list = finished ? QUESTIONS : QUESTIONS.filter((q) => !/\b(ending|remember in a year)\b/.test(q));
-  return Array.from({ length: n }, (_, i) => list[(h + i * 5) % list.length]);
+  const list = QUESTIONS.filter((x) => x.when !== (finished ? 'mid' : 'end'));
+  return list[(h + turn) % list.length].q;
 }
 
 /** How far into a series you are, for anything that could spoil it. Nothing for a film, or a series seen to its end. */
@@ -42,10 +51,10 @@ function spoilerRule(t: Title, p: Place | undefined, ok: string): string {
 const makers = (t: Title) => t.people.filter((p) => p.role === 'director' || p.role === 'creator').map((p) => p.name).slice(0, 2).join(' and ');
 const what = (t: Title) => `${t.name}${t.year ? ` (${t.year})` : ''}${makers(t) ? `, ${t.kind === 'film' ? 'directed' : 'created'} by ${makers(t)}` : ''}`;
 
-/** Theme words from a pasted line like "Themes: memory; grief" (the review prompt asks for one). */
+/** Theme words from a pasted line like "Themes: memory; grief" (the review prompt asks for one); from a whole pasted review, only that line. */
 export const parseThemes = (s: string) => [
   ...new Set(
-    s
+    (s.match(/^\s*themes?\s*:.*$/im)?.[0] ?? s)
       .replace(/^\s*themes?\s*:/i, '')
       .split(/[;,\n]/)
       .map((x) => x.trim().toLowerCase().replace(/\.$/, ''))

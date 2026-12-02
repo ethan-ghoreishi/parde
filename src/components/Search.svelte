@@ -196,7 +196,7 @@
   .info { flex: 1; min-width: 0; }
   .name { font-weight: 600; }
   .acts { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; align-items: center; max-width: 45%; }
-  .follow { margin-top: 0.4rem; display: grid; gap: 0.3rem; }
+  .follow { margin-top: 0.4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
   .credit { margin: 1rem 0 0; }
   .people li { border-bottom: 1px solid var(--line); }
   .people a { display: block; padding: 0.6rem 0; color: var(--text); text-decoration: none; }

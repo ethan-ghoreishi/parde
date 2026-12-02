@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { trailerInstinct, versusCritics, scoreCandidates, scoreBands, uncountedChoices, scoreRules, scoreText, compare, drawnOutcomes, makerAffinity, castAffinity, contradictions, beforeWatching, pearson } from '../../src/lib/taste';
-import { questionsFor, recapPrompt, reflectPrompt } from '../../src/lib/handoff';
+import { questionFor, QUESTIONS, recapPrompt, reflectPrompt } from '../../src/lib/handoff';
 import type { Title } from '../../src/lib/db';
 
 let n = 0;
@@ -198,8 +198,12 @@ describe('choosing', () => {
 
 describe('handoff', () => {
   it('is deterministic and spoiler-bounded', () => {
-    expect(questionsFor('wd:Q1')).toEqual(questionsFor('wd:Q1'));
-    expect(new Set(questionsFor('wd:Q1')).size).toBe(3);
+    expect(questionFor('wd:Q1')).toBe(questionFor('wd:Q1'));
+    // "Another" never repeats one until every question that fits has come round (it used to, on a series).
+    for (const finished of [true, false]) {
+      const fits = QUESTIONS.filter((x) => x.when !== (finished ? 'mid' : 'end')).length;
+      expect(new Set(Array.from({ length: fits }, (_, i) => questionFor('tvm:7', finished, i))).size).toBe(fits);
+    }
     const p = recapPrompt(T({ name: 'Severance', kind: 'show' }), { id: 1, titleId: 't', season: 2, number: 3, name: 'Who Is Alive?', airdate: '', airtime: '' });
     expect(p).toContain('S02E03');
     expect(p).toMatch(/nothing about anything that happens after/);
@@ -218,7 +222,7 @@ describe('handoff', () => {
     expect(reflectPrompt(show, [], { lastSeen: ep, skipped: 0, unlisted: 0, scheduleVerified: true })).toContain('Spoilers are fine'); // seen to the end
     expect(reflectPrompt({ ...show, showStatus: 'Running' }, [], { lastSeen: ep, skipped: 0, unlisted: 0 })).toContain('only up to and including'); // caught up, not over
     expect(reflectPrompt(T({ name: 'Heat' }))).toContain('Spoilers are fine');
-    for (let i = 0; i < 40; i++) expect(questionsFor(`tvm:${i}`, false).join()).not.toMatch(/ending/);
+    for (let i = 0; i < 40; i++) expect(questionFor('tvm:1', false, i)).not.toMatch(/ending|in a year/);
   });
 });
 
@@ -240,6 +244,8 @@ describe('review prompt', () => {
   it('reads a pasted "Themes:" line', () => {
     expect(parseThemes('Themes: Memory; belonging; the road not taken.')).toEqual(['memory', 'belonging', 'the road not taken']);
     expect(parseThemes('grief, grief')).toEqual(['grief']);
+    // A whole review pasted in: only its closing line holds themes, not every comma in the prose.
+    expect(parseThemes('A quiet film, patient and odd.\nIt stays with you.\n\nThemes: memory; home')).toEqual(['memory', 'home']);
   });
 });
 
