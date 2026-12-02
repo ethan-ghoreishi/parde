@@ -527,6 +527,24 @@ test('Undo on a shelf is only for what was added there: not for the same title a
   await expect(page.locator('.tile', { hasText: 'Manhunter' })).toBeHidden(); // it is in the library now: not offered, not undoable
 });
 
+test('Undo on a shelf ends once the title holds something you did elsewhere', async ({ page }) => {
+  const panel = page.locator('.panel');
+  const heat = page.locator('.tile', { hasText: 'Heat' });
+  await page.goto('./#/discover?from=title:Q42&name=Collateral');
+  await heat.click();
+  await panel.getByRole('button', { name: 'Want to watch' }).click();
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await panel.getByRole('link', { name: 'Open' }).click();
+  await page.getByRole('button', { name: '+ Add source' }).click();
+  await page.getByLabel('Link', { exact: true }).fill('https://example.org/heat');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.goBack();
+  await expect(heat).toContainText('On your list');
+  if (!(await panel.isVisible())) await heat.click();
+  await expect(panel).toContainText('On your list.');
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeHidden(); // the source stays
+});
+
 test('a save that outlives its page does not bring the old shelf back', async ({ page }) => {
   let release = () => {};
   const held = new Promise<void>((ok) => (release = ok));
