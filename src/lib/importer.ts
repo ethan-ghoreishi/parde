@@ -21,8 +21,12 @@ export interface Row {
   unread?: string;
   /** YYYY-MM-DD: when the line was recorded (rated, logged). Only for telling which of two lines is newer. */
   date?: string;
-  /** YYYY-MM-DD: when it was actually watched */
+  /** YYYY-MM-DD: when it was actually watched (the latest viewing, when a diary lists several) */
   watchedOn?: string;
+  /** YYYY-MM-DD: the first of several viewings */
+  firstOn?: string;
+  /** "Toy Story 4": the name with its trailing number, which may be part of the title rather than a rating */
+  alt?: string;
   status: 'watched' | 'want';
   /** "Severance S02E03": seen up to here */
   upTo?: { season: number; episode: number };
@@ -123,6 +127,9 @@ export function parseLine(text: string, line: number, status: Row['status']): Ro
   if (ep) (row.upTo = { season: Number(ep[1]), episode: Number(ep[2]) }), (row.kind = 'show'), (s = s.replace(ep[0], ' '));
   if (/[([]\s*(series|tv|show|tv series)\s*[)\]]/i.test(s)) (row.kind = 'show'), (s = s.replace(/[([]\s*(series|tv|show|tv series)\s*[)\]]/i, ' '));
   if (/[([]\s*film\s*[)\]]/i.test(s)) (row.kind = 'film'), (s = s.replace(/[([]\s*film\s*[)\]]/i, ' '));
+  // "Fargo Season 2": a series, and the number is not a rating
+  const season = s.match(/[\s,(–-]+(?:season|series)\s*\d{1,2}\)?(?=[\s,;|:–-]|$)/i);
+  if (season) (row.kind = 'show'), (s = s.replace(season[0], ' '));
   const stars = s.match(/(★+)(½)?/);
   if (stars) (row.rating = within(stars[1].length * 2 + (stars[2] ? 1 : 0))), (s = s.replace(stars[0], ' '));
   // "8/10", "4.5/5", or a bare number whose scale the whole list decides (see parseImport)
@@ -131,7 +138,10 @@ export function parseLine(text: string, line: number, status: Row['status']): Ro
     const n = Number(score[1]);
     row.rating = within(score[2] === '5' ? n * 2 : n);
     if (!score[2]) row.bare = n;
-    s = s.slice(0, score.index);
+    const before = s.slice(0, score.index);
+    // Only a space between: "Toy Story 4" may be the title. The lookup decides (see resolve).
+    if (!score[2] && /^\s+\d/.test(score[0]) && !/[)\]]\s*$|\b(18|19|20)\d{2}\s*$/.test(before)) row.alt = s.trim().replace(/^[\s"'“]+|[\s"'”,;|:–-]+$/g, '');
+    s = before;
   }
   const y = splitYear(s.replace(/[\s,;|:–-]+$/, ''));
   row.year = y.year;
@@ -344,8 +354,19 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
   const byId = new Set(imdbRows.filter((it) => it.candidates.length));
 
   const named = items.filter((it) => !it.candidates.length && !it.error && it.row.name);
-  const labels = named.length ? await byLabel([...new Set(named.map((it) => it.row.name))]).catch(() => undefined) : undefined;
+  const labels = named.length ? await byLabel([...new Set(named.flatMap((it) => [it.row.name, ...(it.row.alt ? [it.row.alt] : [])]))]).catch(() => undefined) : undefined;
   for (const it of named) {
+    // A film or series is called exactly that, number and all: it is the title, not a rating. Asked about if the
+    // name without the number is one too ("Toy Story 4": the fourth film, or the first rated 4?).
+    const numbered = it.row.alt ? labels?.get(it.row.alt) : undefined;
+    if (numbered?.length) {
+      const both = !!labels?.get(it.row.name)?.length;
+      Object.assign(it.row, { name: it.row.alt, rating: undefined, bare: undefined, alt: undefined });
+      const { wrongKind: _, ...best } = choose(it.row, numbered);
+      Object.assign(it, best, both && { sure: false, pick: -1 });
+      if (it.sure) tick();
+      continue;
+    }
     const c = labels?.get(it.row.name);
     if (c?.length) {
       const { wrongKind: _, ...best } = choose(it.row, c);
@@ -412,7 +433,7 @@ export function patchFor(row: Row, existing?: Title): Partial<Title> {
     p.status = row.status;
     if (row.status === 'watched' && row.watchedOn && !existing?.finishedAt) p.finishedAt = row.watchedOn;
     // Without its date, it may have been seen before anything you said about it here.
-    if (upgrade) Object.assign(p, { firstWatchedAt: row.watchedOn ?? now() }, !row.watchedOn && { hindsight: true });
+    if (upgrade) Object.assign(p, { firstWatchedAt: row.firstOn ?? row.watchedOn ?? now() }, !row.watchedOn && { hindsight: true });
   }
   return p;
 }
@@ -429,6 +450,7 @@ export function mergeRows(rows: Row[]): Row {
     rating: latest.find((r) => r.rating)?.rating,
     date: latest[0].date,
     watchedOn: rows.map((r) => r.watchedOn).filter(Boolean).sort().at(-1),
+    firstOn: rows.map((r) => r.watchedOn).filter(Boolean).sort()[0],
     status: rows.some((r) => r.status === 'watched') ? 'watched' : rows[0].status,
     ...(furthest ? { upTo: { ...furthest } } : {}),
   };

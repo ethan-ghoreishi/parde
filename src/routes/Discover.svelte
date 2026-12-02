@@ -255,7 +255,7 @@
 
   /** When its scores were first opened, here or before you passed on it */
   const opened = async (f: Find) => (await getSetting<Record<string, string>>('scoresSeen', {}))[f.qid] ?? (await db.dismissed.get(f.qid))?.scoresAt;
-  const want = (f: Find) => act(f, async () => add(f, { status: 'want', chosenAt: now(), choiceScores: metas.get(f.qid)?.critics ?? [], scoresAt: await opened(f) }));
+  const want = (f: Find) => act(f, async () => add(f, { status: 'want', chosenAt: now(), choiceScores: metas.get(f.qid)?.critics ?? [], choiceScoresKept: true, scoresAt: await opened(f) }));
   const pass = (f: Find) => act(f, async () =>
     dismissTitle({ qid: f.qid, name: f.name, kind: f.kind, year: f.year, tvmaze: f.tvmaze, at: now(), critics: metas.get(f.qid)?.critics ?? [], scoresAt: await opened(f) }),
   );

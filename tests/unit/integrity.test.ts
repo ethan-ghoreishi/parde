@@ -501,12 +501,19 @@ describe('deleting, adding again and merging', () => {
   });
 });
 
-it('a choice from the previous version keeps the scores it was made with when newer ones arrive', async () => {
+it('a choice from the previous version is not given scores it was not saved with', async () => {
   const rt = (score: number) => ({ source: 'Rotten Tomatoes', value: `${score}%`, score });
   await db.titles.add(T('wd:Q1', { qid: 'Q1', chosenAt: '2026-01-02T00:00:00Z', critics: [rt(90)] }));
   const meta = { kind: 'film' as const, name: 'Heat', qid: 'Q1', genres: [], people: [], subjects: [], countries: [], languages: [], critics: [rt(50)] };
-  for (let i = 0; i < 2; i++) await saveFilmMeta('wd:Q1', meta, new Date(Date.now() + 1000).toISOString());
-  expect(await get('wd:Q1')).toMatchObject({ critics: [rt(50)], choiceScores: [rt(90)] });
+  await saveFilmMeta('wd:Q1', meta, new Date(Date.now() + 1000).toISOString());
+  expect(await get('wd:Q1')).toMatchObject({ critics: [rt(50)] });
+  expect(await get('wd:Q1')).not.toHaveProperty('choiceScores');
+});
+it('scores saved with a choice travel with it through a merge', async () => {
+  const rt = [{ source: 'Rotten Tomatoes', value: '90%', score: 90 }];
+  await db.titles.add(T('wd:Q1', { chosenAt: '2026-02-01T00:00:00Z' }));
+  await restore(parsed({ titles: [T('wd:Q1', { chosenAt: '2026-01-01T00:00:00Z', choiceScores: rt, choiceScoresKept: true })] }).backup, 'merge');
+  expect(await get('wd:Q1')).toMatchObject({ chosenAt: '2026-01-01T00:00:00Z', choiceScores: rt, choiceScoresKept: true });
 });
 
 describe('asking for new episodes checks every series that could have them', () => {

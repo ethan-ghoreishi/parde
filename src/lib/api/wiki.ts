@@ -35,7 +35,8 @@ const stripImg = (u?: string) => u?.replace(/\?.*$/, '');
 /** "heat 1995" or "Heat (1995)" → the title words and the year, which is used only for ranking. */
 export function splitYear(q: string): { text: string; year?: number } {
   const m = q.trim().match(/^(.+?)[\s,(]+((?:18|19|20)\d{2})\)?$/);
-  return m ? { text: m[1].trim(), year: Number(m[2]) } : { text: q.trim() };
+  // A "year" still to come is part of the title ("Blade Runner 2049").
+  return m && Number(m[2]) <= new Date().getFullYear() + 1 ? { text: m[1].trim(), year: Number(m[2]) } : { text: q.trim() };
 }
 
 type WpPage = { title: string; index: number; description?: string; pageprops?: { wikibase_item?: string }; thumbnail?: { source: string } };
@@ -49,8 +50,13 @@ async function wpFilmSearch(search: string): Promise<WpPage[]> {
       prop: 'description|pageprops|pageimages', ppprop: 'wikibase_item', piprop: 'thumbnail', pithumbsize: 300, pilicense: 'any',
     })}`,
   );
-  return (res.query?.pages ?? []).filter((p) => p.pageprops?.wikibase_item && !/^List of /.test(p.title)).sort((a, b) => a.index - b.index);
+  return (res.query?.pages ?? []).filter((p) => p.pageprops?.wikibase_item && !/^List of /.test(p.title) && !franchise(p)).sort((a, b) => a.index - b.index);
 }
+
+/** A film series or franchise, not something to watch: some of their articles carry the film infobox. */
+const franchise = (p: Pick<WpPage, 'title' | 'description'>) =>
+  /\((film series|film franchise|franchise|trilogy|film trilogy|series of films)\)$/i.test(p.title) ||
+  (/\b(film series|franchise|trilogy|series of films)\b/i.test(p.description ?? '') && !/\b(18|19|20)\d{2}\b/.test(p.description ?? ''));
 
 const FILM_DESC = /\bfilm\b/i;
 const NOT_FILM = /\b(director|producer|actor|actress|editor|critic|composer|maker|festival|studio|company|award|soundtrack|screenwriter|cinematographer|character|series|franchise|game|novel|book|song|album|distributor|genre|people)\b/i;
@@ -77,8 +83,9 @@ const yearIn = (s?: string) => Number(s?.match(/\b(18|19|20)\d{2}\b/)?.[0]) || u
 export function rankHits<T extends { name: string; year?: number }>(q: string, hits: T[]): T[] {
   const { text, year } = splitYear(q);
   const k = key(text);
+  // The whole query, number and all, is the surest match of all ("Wonder Woman 1984").
   const score = (h: T) =>
-    (key(h.name) === k ? 4 : key(h.name).startsWith(k) ? 1 : 0) + (year && h.year === year ? 3 : year && h.year && Math.abs(h.year - year) === 1 ? 1 : 0);
+    (year && key(h.name) === key(q) ? 8 : 0) + (key(h.name) === k ? 4 : key(h.name).startsWith(k) ? 1 : 0) + (year && h.year === year ? 3 : year && h.year && Math.abs(h.year - year) === 1 ? 1 : 0);
   return hits.map((h, i) => ({ h, i, s: score(h) })).sort((a, b) => b.s - a.s || a.i - b.i).map((x) => x.h);
 }
 

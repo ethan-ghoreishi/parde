@@ -148,6 +148,8 @@ export const REASONS = ['the people', 'the story', 'the trailer', 'how it looks'
 /** Enough to decide by: what it is, then the first sentence that says what happens. */
 export function premise(text: string | undefined): string {
   if (!text) return '';
+  // The opening paragraphs say what it is; later ones drift to sequels, spin-offs and reception.
+  text = text.split(/\n+/).filter((x) => x.trim()).slice(0, 2).join(' ');
   // Sentences, without breaking at initials or titles ("L.A. Confidential", "Dr. Strangelove")
   const all: string[] = [];
   for (const part of text.replace(/\s+/g, ' ').split(/(?=[.!?]["”)]? ["“(A-Z])/)) {
@@ -158,6 +160,6 @@ export function premise(text: string | undefined): string {
     else if (/(^|[\s.])(\p{Lu}|Mr|Mrs|Ms|Dr|St|Jr|Sr|vs)$/u.test(prev)) all[all.length - 1] = `${prev}${stop} ${piece}`;
     else (all[all.length - 1] = prev + stop), all.push(piece);
   }
-  const story = all.slice(1).find((x) => /\b(follows|tells|centers|centres|revolves|depicts|concerns|set in|story|plot)\b/i.test(x)) ?? all[1] ?? '';
+  const story = all.slice(1).find((x) => /\b(follows|tells|cent(?:er|re)(?:s|ed)|focus(?:es|ed)|revolves|depicts|concerns|set in|story|plot)\b/i.test(x)) ?? all[1] ?? '';
   return `${all[0]} ${story}`.trim();
 }

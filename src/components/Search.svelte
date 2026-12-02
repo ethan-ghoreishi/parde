@@ -27,9 +27,11 @@
   const ids = $derived([...films.map((f) => `wd:${f.qid}`), ...shows.map((s) => `tvm:${s.tvmaze}`)]);
   const owned = live(() => {
     const list = ids;
-    return () => db.titles.bulkGet(list);
+    const qids = films.map((f) => f.qid);
+    // A film hit may be a work you have as a series (Wikidata calls some miniseries films).
+    return async () => [...(await db.titles.bulkGet(list)), ...(await db.titles.where('qid').anyOf(qids).toArray())];
   }, []);
-  const byId = $derived(new Map(owned.value.filter((t) => !!t).map((t) => [t!.id, t!])));
+  const byId = $derived(new Map(owned.value.filter((t) => !!t).flatMap((t) => [[t!.id, t!] as const, ...(t!.qid ? [[`wd:${t!.qid}`, t!] as const] : [])])));
 
   $effect(() => {
     if (ui.searchOpen && !dialog.open) {
@@ -137,7 +139,7 @@
           </div>
           <div class="acts">
             {#if own}
-              <button class="small" onclick={() => open(id)}>Open</button>
+              <button class="small" onclick={() => open(own.id)}>Open</button>
               {#if !added[id]}<span class="small muted">{own.status === 'want' ? 'On list' : 'In library'}</span>{/if}
             {:else if busy[key]}
               <span class="small muted">Adding…</span>

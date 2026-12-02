@@ -91,12 +91,14 @@ describe('search ranking', () => {
     expect(splitYear('Heat (1995)')).toEqual({ text: 'Heat', year: 1995 });
     expect(splitYear('2001: A Space Odyssey')).toEqual({ text: '2001: A Space Odyssey' });
     expect(splitYear('1917')).toEqual({ text: '1917' });
+    expect(splitYear('Blade Runner 2049')).toEqual({ text: 'Blade Runner 2049' }); // a year still to come is part of the title
   });
   it('puts the exact title first, then the matching year, otherwise keeps source order', () => {
     const hits = [{ name: 'Talk to Her', year: 2002 }, { name: 'Her', year: 2013 }, { name: 'Her', year: 1999 }];
     expect(rankHits('her', hits).map((h) => h.year)).toEqual([2013, 1999, 2002]);
     expect(rankHits('Her 1999', hits)[0].year).toBe(1999);
     expect(rankHits('amelie', [{ name: 'Romance with Amelie' }, { name: 'Amélie' }])[0].name).toBe('Amélie');
+    expect(rankHits('Wonder Woman 1984', [{ name: 'Wonder Woman', year: 1984 }, { name: 'Wonder Woman 1984', year: 2020 }])[0].name).toBe('Wonder Woman 1984');
   });
 });
 
@@ -116,5 +118,19 @@ describe('credits', () => {
     expect(c).toHaveLength(2);
     expect(c[0]).toMatchObject({ qid: 'Q1', kind: 'film', roles: ['directed', 'wrote'], year: 2021, wiki: 'Dune (2021 film)', via: 'Q548823' });
     expect(c[1]).toMatchObject({ kind: 'show', tvmaze: 44933 });
+  });
+});
+
+import { searchFilms } from '../../src/lib/api/wiki';
+import { vi, afterEach as after } from 'vitest';
+describe('search finds things to watch, not franchises', () => {
+  after(() => vi.unstubAllGlobals());
+  it('leaves out a film series whose article carries the film infobox', async () => {
+    const page = (title: string, description: string, q: string, index: number) => ({ title, description, index, pageprops: { wikibase_item: q } });
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(JSON.stringify(new URL(u).hostname === 'en.wikipedia.org'
+      ? { query: { pages: [page('Dungeons & Dragons (film series)', 'Series of American fantasy films', 'Q1', 1), page('Dungeons & Dragons: Honor Among Thieves', '2023 film by John Francis Daley and Jonathan Goldstein', 'Q2', 2), page('Star Wars', 'Epic space opera media franchise', 'Q3', 3)] } }
+      : { search: [] }))));
+    const { films } = await searchFilms('Dungeons & Dragons');
+    expect(films.map((f) => f.qid)).toEqual(['Q2']);
   });
 });

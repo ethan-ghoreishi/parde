@@ -4,7 +4,7 @@
   import { titleHref, personHref } from '../lib/router.svelte';
   import {
     trailerInstinct, versusCritics, makerAffinity, castAffinity, genreAffinity, themeAffinity, contradictions, scoreBands, scoreRules, compare, drawnOutcomes,
-    partnerSplits, counts, decade, rated, mean, reliable, type Affinity, type Gap, type ScoreRule, type Tally,
+    partnerSplits, counts, decade, rated, mean, reliable, uncountedChoices, type Affinity, type Gap, type ScoreRule, type Tally,
   } from '../lib/taste';
   import { formatDay } from '../lib/format';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
@@ -62,7 +62,8 @@
   const tested = $derived(rules.filter((r) => r.fit.length || r.knowing.n));
   const untested = $derived(rules.filter((r) => !tested.includes(r)));
   const showScores = $derived(showBands || tested.length > 0 || critics.n >= 8);
-  const VERDICT = { few: 'too few to tell', unclear: 'no clear difference', higher: 'higher, by more than chance', lower: 'lower, by more than chance' } as const;
+  const uncounted = $derived(uncountedChoices(titles, data.value.dismissed));
+  const VERDICT = { few: 'too few to tell', unclear: 'no clear difference yet', higher: 'you rate these higher', lower: 'you rate these lower' } as const;
   const outcome = (r: ScoreRule) => {
     const n = r.fit.length;
     if (!n) return 'None rated yet.';
@@ -157,7 +158,7 @@
           <p class="small">
             {#if enjoy === 'few'}Too few rated so far to compare.
             {:else if enjoy === 'unclear'}No clear difference yet between how you rate 80% or more and {other.label}.
-            {:else}Among what you chose to watch, you rate 80% or more {enjoy} than {other.label}, by more than chance.{/if}
+            {:else}Among what you chose to watch, titles at 80% or more get {enjoy} ratings from you: {mean(bands[0].ratings).toFixed(1)} on average over {bands[0].ratings.length}, against {mean(other.ratings).toFixed(1)} over {other.ratings.length} at {other.label}.{/if}
             {#if bands[2].ratings.length < 5}You have rated {bands[2].ratings.length || 'none'} under 60%: too few to say whether a low score steers you right.{/if}
           </p>
         {/if}
@@ -177,6 +178,7 @@
         {/if}
         <p class="small muted foot">
           Scores are as Wikidata last recorded them, and never order what Parde suggests.
+          {#if uncounted}{uncounted} earlier Discover choice{uncounted === 1 ? ' is' : 's are'} not counted in the saved columns: the scores at the time were not kept with {uncounted === 1 ? 'it' : 'them'}.{/if}
           {#if untested.some((r) => r.audience)}Hunches about critics and audiences disagreeing cannot be tested here: free sources hardly ever publish audience scores.{/if}
           {#if untested.some((r) => !r.audience)}Nothing to test yet: {untested.filter((r) => !r.audience).map((r) => r.label).join('; ')}.{/if}
         </p>
@@ -224,7 +226,7 @@
           {/each}
         </div>
         {#each themesA.filter((a) => Math.abs(a.lift) >= 0.4).slice(0, 3) as a}
-          <p class="small note">Titles about <strong>{a.key}</strong> {a.lift > 0 ? 'move you more than most' : 'land less well with you'}: {a.avg.toFixed(1)} over {a.n}{early(a.n)}. <a href="#/discover?{new URLSearchParams({ from: `about:${a.key}` })}">Find others</a></p>
+          <p class="small note">What you tagged <strong>{a.key}</strong> you rated {a.avg.toFixed(1)} on average over {a.n}, {a.lift > 0 ? 'above' : 'below'} your {avg.toFixed(1)} overall{early(a.n)}. <a href="#/discover?{new URLSearchParams({ from: `about:${a.key}` })}">Find others</a></p>
         {/each}
       </section>
     {/if}

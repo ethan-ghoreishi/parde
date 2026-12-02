@@ -278,3 +278,37 @@ describe('import: what could not be checked is not "not found"', () => {
     expect(last).toBe(3);
   });
 });
+
+describe('import: a number after a title', () => {
+  const b = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([x, value]) => [x, { value }]));
+  const Q = 'http://www.wikidata.org/entity/';
+  const labels = (rows: Record<string, string>[]) =>
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(JSON.stringify(new URL(u).hostname === 'query.wikidata.org' ? { results: { bindings: rows.map(b) } } : { query: { pages: [] }, search: [] }))));
+  const film = (name: string, q: string, y: string) => ({ name, item: `${Q}${q}`, type: `${Q}Q11424`, links: '40', y });
+  beforeEach(() => Promise.all(db.tables.map((t) => t.clear())).then(() => undefined));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('"Season 2" makes it a series, not a rating of 2', () => {
+    expect(parseLine('Fargo Season 2', 1, 'watched')).toMatchObject({ name: 'Fargo', kind: 'show' });
+    expect(parseLine('Fargo Season 2', 1, 'watched')).not.toHaveProperty('rating');
+  });
+  it('is the title when a film is called that, and asks when the name without it is a film too', async () => {
+    labels([film('Toy Story 4', 'Q4', '2019'), film('Toy Story', 'Q1', '1995')]);
+    const [it] = await resolve(parseImport('Toy Story 4\nHeat 9'), () => {});
+    expect(it.row).toMatchObject({ name: 'Toy Story 4' });
+    expect(it.row.rating).toBeUndefined();
+    expect(it).toMatchObject({ sure: false, pick: -1 });
+    expect(it.candidates[0]).toMatchObject({ qid: 'Q4' });
+  });
+  it('is a rating when nothing is called that', async () => {
+    labels([film('Inception', 'Q2', '2010')]);
+    const [it] = await resolve(parseImport('Inception 9'), () => {});
+    expect(it.row).toMatchObject({ name: 'Inception', rating: 9 });
+    expect(it).toMatchObject({ sure: true, candidates: [{ qid: 'Q2' }] });
+  });
+  it('a diary keeps the first viewing as the first, and the latest as the finish', () => {
+    const rows = [{ line: 1, raw: 'x', name: 'Heat', status: 'watched' as const, watchedOn: '2026-03-01' }, { line: 2, raw: 'x', name: 'Heat', status: 'watched' as const, watchedOn: '2024-01-01' }];
+    expect(mergeRows(rows)).toMatchObject({ watchedOn: '2026-03-01', firstOn: '2024-01-01' });
+    expect(patchFor(mergeRows(rows), { kind: 'film', status: 'want', addedAt: 'x', edited: {} } as unknown as Title)).toMatchObject({ firstWatchedAt: '2024-01-01', finishedAt: '2026-03-01' });
+  });
+});

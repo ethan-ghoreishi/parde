@@ -84,7 +84,7 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
       : !isStr(r.name) ? 'missing name'
       : !STATUSES.includes(r.status as string) ? 'bad status'
       : !isDate(r.addedAt) || !isDate(r.updatedAt) ? 'missing dates'
-      : !optDate(r.finishedAt) || !optDate(r.firstWatchedAt) || !optBool(r.hindsight) || !optDate(r.expectedAt) || !optDate(r.chosenAt) || !optDate(r.scoresAt) ? 'bad dates'
+      : !optDate(r.finishedAt) || !optDate(r.firstWatchedAt) || !optBool(r.hindsight) || !optBool(r.choiceScoresKept) || !optDate(r.expectedAt) || !optDate(r.chosenAt) || !optDate(r.scoresAt) ? 'bad dates'
       : !optInt(r.rating, 1, 10) || !optInt(r.partnerRating, 1, 10) || !optInt(r.expectation, 1, 5) ? 'rating out of range'
       : (r.themes !== undefined && !strs(r.themes)) || (r.drawn !== undefined && !strs(r.drawn)) ? 'bad themes'
       : r.edited !== undefined && !(r.edited && typeof r.edited === 'object' && Object.values(r.edited).every(isDate)) ? 'bad edit times'
@@ -265,6 +265,8 @@ export function mergeTitle(here: Title, file: Title): Title {
   if (choice) {
     out.chosenAt = choice.chosenAt;
     out.choiceScores = choice.choiceScores;
+    if (choice.choiceScoresKept) out.choiceScoresKept = true;
+    else delete out.choiceScoresKept;
   }
   const first = [here.firstWatchedAt, file.firstWatchedAt].filter((x) => !!x).sort()[0];
   if (first) out.firstWatchedAt = first;

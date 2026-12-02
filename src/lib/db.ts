@@ -79,6 +79,8 @@ export interface Title {
   scoresAt?: string;
   /** The scores as they stood when you chose, so later ones cannot rewrite the choice */
   choiceScores?: CriticScore[];
+  /** `choiceScores` were saved with the choice itself. Earlier versions filled them in later, from scores fetched since. */
+  choiceScoresKept?: boolean;
   /** When Parde first knew you had seen any of it: the viewing's date if it has one, else when you said so */
   firstWatchedAt?: string;
   /** That first viewing may be older than Parde knows (marked in bulk, or imported): keenness before it proves nothing */
