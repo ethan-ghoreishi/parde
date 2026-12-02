@@ -33,6 +33,14 @@ export async function copy(text: string, done = 'Copied') {
     await navigator.clipboard.writeText(text);
     toast(done);
   } catch {
-    toast('Could not copy. Select the text and copy it yourself.', 'error');
+    // Older or locked-down browsers: the old way. Failing that, show it, so it can be selected by hand.
+    const area = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+    area.style.cssText = 'position: fixed; top: 0; opacity: 0';
+    document.body.append(area);
+    area.select();
+    const ok = (() => { try { return document.execCommand('copy'); } catch { return false; } })();
+    area.remove();
+    if (ok) toast(done);
+    else toast(`Could not copy. Select it and copy it yourself: ${text}`, 'error');
   }
 }

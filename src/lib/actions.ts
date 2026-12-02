@@ -118,16 +118,24 @@ async function saveEpisodes(titleId: string, raw: Parameters<typeof toEpisode>[1
 /**
  * TVmaze sometimes lists an episode again under a new id. New, in the same place, with the same date and name, it is
  * the same episode, and its mark goes with it. One that was already `known` beside it is another, renumbered.
+ * If the new one was unmarked after the old one was marked, that later decision stands. Either way the old id is
+ * recorded as gone, so an older backup cannot bring it back as a stray "no longer listed" mark.
  */
 export async function carryMarks(titleId: string, known: Set<number>) {
   const eps = await episodesOf(titleId);
   const have = await seenOf(titleId);
   for (const gone of eps.filter((e) => e.missingSince && have.has(e.id))) {
     const same = eps.find((e) => !e.missingSince && !known.has(e.id) && byOrder(e, gone) === 0 && !!e.airdate && e.airdate === gone.airdate && e.name === gone.name);
-    if (!same || (!have.has(same.id) && (await db.removed.get(`seen:${same.id}`)))) continue;
-    if (!have.has(same.id)) await db.seen.put({ ...(await db.seen.get(gone.id))!, episodeId: same.id });
+    if (!same) continue;
+    const mark = (await db.seen.get(gone.id))!;
+    const unmarked = await db.removed.get(`seen:${same.id}`);
+    if (!have.has(same.id) && !(unmarked && unmarked.at > mark.seenAt)) {
+      await db.seen.put({ ...mark, episodeId: same.id });
+      await db.removed.delete(`seen:${same.id}`);
+      have.add(same.id);
+    }
     await db.seen.delete(gone.id);
-    have.add(same.id);
+    await db.removed.put({ key: `seen:${gone.id}`, at: now() });
   }
 }
 
@@ -361,7 +369,13 @@ export const setStatus = (t: Pick<Title, 'id'>, status: Status) =>
     // Earlier versions took a dropped show off the calendar: picking it up again puts it back, unless you took it off.
     if (cur.status === 'dropped' && status !== 'dropped' && cur.followed === false && !cur.edited?.followed) patch.followed = true;
     // "Finished" means every episode that is out has been seen; keep the marks in step with it.
-    if (cur.kind === 'show' && status === 'watched') await mark(t.id, (await episodesOf(t.id)).filter((e) => isAired(e)), true);
+    if (cur.kind === 'show' && status === 'watched') {
+      await mark(t.id, (await episodesOf(t.id)).filter((e) => isAired(e)), true);
+      // Confirming a finish just reached: the day of the last episode you ticked is the day you finished.
+      const last = cur.finishedAt ? undefined : progress(await episodesOf(t.id), await seenOf(t.id)).lastSeen;
+      const m = last && (await db.seen.get(last.id));
+      if (m && !m.bulk) patch.finishedAt = m.seenAt;
+    }
     await update(t.id, patch);
   });
 
@@ -509,7 +523,7 @@ export async function reconcile(titleId: string, byUser = true, o: { unmarked?: 
     // your decision: leave it
   } else if (t.status === 'watched' && p.next && (byUser || (p.lastSeen && isAired(p.next) && onCalendar(t)))) {
     if (!p.lastSeen || isAired(p.next)) patch = { status: 'watching' };
-  } else if (p.lastSeen && !p.next && completeSchedule(t, eps) && (marked || (o.justEnded && t.status === 'watching' && !p.unlisted))) {
+  } else if (p.lastSeen && !p.next && !p.unlisted && completeSchedule(t, eps) && (marked || (o.justEnded && t.status === 'watching'))) {
     if (t.status !== 'watched') {
       const last = await db.seen.get(p.lastSeen.id);
       patch = { status: 'watched', ...(t.finishedAt || !last || last.bulk ? {} : { finishedAt: last.seenAt }) };
@@ -536,10 +550,12 @@ export function reconcileShows() {
 
 async function mark(titleId: string, eps: Pick<Episode, 'id'>[], bulk = false) {
   const have = await seenOf(titleId);
-  const stored = await db.episodes.bulkGet(eps.map((e) => e.id));
+  const t = await db.titles.get(titleId);
+  const all = await episodesOf(titleId);
+  const want = new Set(eps.map((e) => e.id));
   const seenAt = now();
-  // Never one still to come. One without any date, before where you are, is not to come.
-  const add = stored.filter((e): e is Episode => !!e && e.titleId === titleId && !e.missingSince && (!e.airdate || isAired(e)) && !have.has(e.id));
+  // Never one still to come (see canMark).
+  const add = all.filter((e) => want.has(e.id) && !!t && canMark(t, e, all) && !have.has(e.id));
   await db.seen.bulkPut(add.map((e) => ({ episodeId: e.id, titleId, seenAt, ...(bulk ? { bulk } : {}) })));
   await db.removed.bulkDelete(add.map((e) => `seen:${e.id}`));
 }
@@ -554,7 +570,9 @@ async function unmark(titleId: string, ids: number[]) {
 
 export const setSeen = (ep: Episode, on: boolean) =>
   undoable(ep.titleId, async (t) => {
-    if (on && !(await db.episodes.get(ep.id).then((e) => e && canMark(t, e)))) throw new Error('This episode is not out yet.');
+    const e = on ? await db.episodes.get(ep.id) : undefined;
+    if (on && e?.missingSince) throw new Error('This episode is no longer listed by TVmaze.');
+    if (on && !(e && canMark(t, e, await episodesOf(ep.titleId)))) throw new Error('This episode is not out yet.');
     await (on ? mark(ep.titleId, [ep]) : unmark(ep.titleId, [ep.id]));
     await reconcile(ep.titleId, true, { unmarked: !on });
   });
@@ -593,8 +611,9 @@ export const setProgress = (titleId: string, ep: Episode | null) =>
     const target = ep && eps.find((e) => e.id === ep.id && byOrder(e, ep) === 0 && !e.missingSince && isAired(e));
     if (ep && !target) throw new Error('This episode has moved or is not out yet. Choose again.');
     const upTo = new Set(target ? eps.filter((e) => byOrder(e, target) <= 0 && isListed(e, have) && (!e.airdate || isAired(e) || have.has(e.id))).map((e) => e.id) : []);
-    // Marks you already had keep their dates; marks for episodes no longer stored are left alone.
-    await unmark(titleId, eps.filter((e) => !e.missingSince && !upTo.has(e.id)).map((e) => e.id));
+    // Marks you already had keep their dates. One for an episode no longer listed stays as history, unless it is past
+    // where you now say you are: it would otherwise still count as where you are.
+    await unmark(titleId, eps.filter((e) => !upTo.has(e.id) && (!e.missingSince || !target || byOrder(e, target) > 0)).map((e) => e.id));
     await mark(titleId, eps.filter((e) => upTo.has(e.id)), true);
     await reconcile(titleId, true, { unmarked: !ep });
   });

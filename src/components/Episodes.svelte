@@ -67,7 +67,7 @@
             {@const aired = isAired(e)}
             <li class:on class:next={focus?.id === e.id}>
               <div class="ep">
-                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e)} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
+                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e, episodes)} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
                 <button class="ghost line" onclick={() => (expanded = expanded === e.id ? null : e.id)} aria-expanded={expanded === e.id}>
                   <span class="code">{code(e)}</span>
                   <span class="name">{e.name}</span>

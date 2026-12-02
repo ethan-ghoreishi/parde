@@ -112,6 +112,12 @@ export function resolveLinks(links: Link[], season?: number, episode?: number): 
   return [...ep.sort(order), ...se.sort(order), ...pat.sort(order), ...show.sort(order)];
 }
 
+/** Opens the episode itself (its own link, its season's, or a pattern), not just the series' page */
+export const opensEpisode = (r: Resolved) => r.level === 'episode' || r.level === 'season' || isPattern(r.link.url);
+
+/** What a Watch button says: a plain link for the whole series opens the series, not the episode. */
+export const watchText = (r: Resolved) => `${r.level === 'show' && !opensEpisode(r) ? 'Series page on' : 'Watch on'} ${r.link.label || hostOf(r.url)} ↗`;
+
 /** Open an external source without giving it a handle on Parde or a referrer. */
 export function openExternal(url: string) {
   const clean = cleanUrl(url);

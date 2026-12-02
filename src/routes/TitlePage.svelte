@@ -3,7 +3,7 @@
   import { live } from '../lib/live.svelte';
   import { update, setStatus, setExpectation, refreshTitle, removeTitle, sawScores, setSeen, seenUpTo, deleteWatch, editLink, type Undo } from '../lib/actions';
   import { progress, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf } from '../lib/links';
+  import { resolveLinks, openExternal, hostOf, watchText } from '../lib/links';
   import { formatDay, ago, runtime } from '../lib/format';
   import { EXPECTATIONS } from '../lib/taste';
   import { premise } from '../lib/discover';
@@ -212,7 +212,7 @@
             {/if}
             <div class="row">
               {#if best}
-                <button class="primary" onclick={openBest}>Watch on {best.link.label || hostOf(best.url)} ↗</button>
+                <button class="primary wrap" onclick={openBest}>{watchText(best)}</button>
                 <button class="ghost small" onclick={() => copy(best.url)} aria-label="Copy the link for {code(next)}">Copy link</button>
               {/if}
               <button onclick={seenNext} disabled={!isAired(next) || settling}>Mark {code(next)} seen</button>
@@ -221,11 +221,20 @@
             <ProgressPicker titleId={t.id} label={prog.seenCount ? 'Seen up to' : 'Seen some already? Up to'} />
           {:else if t.kind === 'show' && epsQ.value.length}
             <p>{!prog.seenCount ? 'No episode has a date yet.' : t.showStatus !== 'Ended' ? 'You’re up to date: no more episodes have a date yet.' : finished || t.status === 'watched' ? 'You’ve finished the series.' : 'You’ve seen the last episode listed.'}</p>
-            {#if t.status !== 'watched'}<button onclick={() => (logOpen = true)}>Log as finished</button>{/if}
+            {#if t.status !== 'watched' && t.showStatus === 'Ended' && prog.seenCount}
+              <!-- Parde cannot prove the list is complete: you can. -->
+              <div class="row">
+                <button class="primary" onclick={() => pickStatus('watched', 'Finished')}>We’ve finished it</button>
+                <button class="ghost small" onclick={() => (logOpen = true)}>Log with a date and rating…</button>
+              </div>
+            {:else if t.status !== 'watched'}<button onclick={() => (logOpen = true)}>Log as finished</button>{/if}
             <ProgressPicker titleId={t.id} />
           {:else if t.kind === 'film'}
             <div class="row">
-              {#if best}<button class="primary" onclick={openBest}>Watch on {best.link.label || hostOf(best.url)} ↗</button>{/if}
+              {#if best}
+                <button class="primary wrap" onclick={openBest}>{watchText(best)}</button>
+                <button class="ghost small" onclick={() => copy(best.url)} aria-label="Copy the link to {best.link.label || hostOf(best.url)}">Copy link</button>
+              {/if}
               <button class:primary={!best} onclick={() => (logOpen = true)}>{t.status === 'watched' ? 'Log a rewatch' : 'We watched it'}</button>
             </div>
           {:else}

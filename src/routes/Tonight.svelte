@@ -2,9 +2,9 @@
   import { db, getSetting, now, type Episode, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { progress, code, isAired, isListed, localDay, dayKey, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf, type Resolved } from '../lib/links';
+  import { resolveLinks, openExternal, hostOf, watchText, type Resolved } from '../lib/links';
   import { scoreCandidates, type Candidate, type PickFilter } from '../lib/taste';
-  import { setSeen, editLink, markSource } from '../lib/actions';
+  import { setSeen, setStatus, editLink, markSource } from '../lib/actions';
   import { titleHref } from '../lib/router.svelte';
   import { formatDay, runtime } from '../lib/format';
   import { ui, toast, undoable, errorText, clock } from '../lib/ui.svelte';
@@ -50,6 +50,23 @@
       .filter((x) => x.p.next && isAired(x.p.next, new Date(clock.now)))
       .sort((a, b) => Number(a.t.status === 'paused') - Number(b.t.status === 'paused') || b.t.updatedAt.localeCompare(a.t.updatedAt)),
   );
+
+  /** Over, and seen to the last episode listed: only you can say the list is complete. */
+  const atEnd = $derived(
+    data.value.titles
+      .filter((t) => t.kind === 'show' && (t.status === 'watching' || t.status === 'paused') && t.showStatus === 'Ended')
+      .flatMap((t) => {
+        const p = progress(byTitle.get(t.id) ?? [], data.value.seen);
+        return !p.next && p.lastSeen && !p.unlisted ? [{ t, last: p.lastSeen }] : [];
+      }),
+  );
+  async function finish(t: Title) {
+    try {
+      undoable(`${t.name} finished`, await setStatus(t, 'watched'));
+    } catch (e) {
+      toast(`Not saved: ${errorText(e)}`, 'error');
+    }
+  }
 
   const today = $derived(dayKey(new Date(clock.now)));
   const weekAhead = $derived(dayKey(new Date(clock.now + 7 * 864e5)));
@@ -145,7 +162,7 @@
 {#snippet sources(t: Title, e: Episode | undefined, srcs: Resolved[])}
   {@const src = srcs[0]}
   {#if src}
-    <button class="small primary" onclick={() => watch(t, src, e)}>Watch on {src.link.label || hostOf(src.url)} ↗</button>
+    <button class="small primary wrap" onclick={() => watch(t, src, e)}>{watchText(src)}</button>
   {/if}
   {#if src}
     <button class="small" onclick={() => openSheet(t, e)} aria-label="Sources for {t.name}{e ? ` ${code(e)}` : ''}">Sources{srcs.length > 1 ? ` (${srcs.length})` : ''}</button>
@@ -164,10 +181,23 @@
   {/if}
 {/snippet}
 
-{#if continuing.length}
+{#if continuing.length || atEnd.length}
   <section class="section">
     <h2>Continue watching</h2>
     <ul class="continue">
+      {#each atEnd as { t, last } (t.id)}
+        <li class="card">
+          <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
+          <div class="info">
+            <a href={titleHref(t.id)} class="name">{t.name}</a>
+            <div class="small">You’ve seen <strong>{code(last)}</strong>, the last episode listed.</div>
+            <div class="row acts">
+              <button class="small primary" onclick={() => finish(t)}>We’ve finished it</button>
+              <a class="btn small" href={titleHref(t.id)}>Episodes</a>
+            </div>
+          </div>
+        </li>
+      {/each}
       {#each continuing as { t, p, srcs } (t.id)}
         <li class="card">
           <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>

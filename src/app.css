@@ -99,6 +99,8 @@ button.ghost:hover { background: var(--surface-2); }
 button.small, .btn.small { min-height: 36px; padding: 0.25rem 0.75rem; font-size: 0.87rem; }
 button.danger { color: var(--danger); }
 button.icon, .btn.icon { width: 40px; padding: 0; }
+/* Holds a name you chose (a site, a title): it may be long, so it wraps rather than pushing the page wider. */
+button.wrap, .btn.wrap { white-space: normal; text-align: center; overflow-wrap: anywhere; max-width: 100%; }
 /* Fingers need more room than a mouse. */
 @media (pointer: coarse) {
   button, .btn { min-height: 44px; }

@@ -232,7 +232,7 @@ describe('series progress', () => {
 
 describe('skipped episodes', () => {
   beforeEach(async () => {
-    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', followed: true, status: 'watching' }));
+    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [4], followed: true, status: 'watching' }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3), E(4, 4)]);
   });
   it('an unmarked earlier episode holds back neither Up next nor finishing', async () => {
@@ -325,7 +325,7 @@ describe('episode refresh', () => {
 
 describe('episodes', () => {
   beforeEach(async () => {
-    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', followed: true }));
+    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [3], followed: true }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3)]);
   });
   it('starting a show moves it to watching; finishing an ended one marks it watched', async () => {
