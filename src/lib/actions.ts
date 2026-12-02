@@ -3,6 +3,7 @@ import { fetchShow, showUpdates, toEpisode } from './api/tvmaze';
 import { filmMeta, filmMetas, qidForImdb, wikidataMeta, type Meta } from './api/wiki';
 import { byOrder, canMark, completeSchedule, isAired, isListed, onCalendar, progress } from './schedule';
 import { cleanUrl, replaceHost, hostOf } from './links';
+import type { Site } from './sites';
 
 const defined = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 /** Looked-up details worth storing: one that came back missing or empty never wipes a good one. */
@@ -678,21 +679,38 @@ export function deleteLink(id: string): Promise<Undo> {
   });
 }
 
-/** A site moved domain: rewrite every saved link on the old host and clear their broken marks. */
-export async function moveDomain(from: string, to: string): Promise<number> {
-  const target = to.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
+/**
+ * You say a site moved: every saved link and search site on the old host points to the new one, same path,
+ * and their broken marks go, since they were about the old address. Whether each page is still there is not
+ * known until you open it. Undo puts back what has not been changed since.
+ */
+export async function moveDomain(from: string, to: string): Promise<{ n: number; sites: number; undo: Undo }> {
+  const target = to.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/^www\./, '');
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(target)) throw new Error('Enter just the new domain, like example.org');
-  let n = 0;
-  await db.transaction('rw', db.links, async () => {
-    const all = await db.links.toArray();
-    for (const l of all) {
-      if (hostOf(l.url) !== from) continue;
-      const url = replaceHost(l.url, from, target);
-      if (url !== l.url && cleanUrl(url)) {
-        await db.links.update(l.id, { url, broken: false, failedEpisodes: undefined, editedAt: now() });
-        n++;
-      }
+  if (target === from) throw new Error(`That is the address it already has.`);
+  const at = now();
+  const before: Link[] = [];
+  let sites: { before: Site[]; after: Site[] } | undefined;
+  await db.transaction('rw', db.links, db.settings, async () => {
+    for (const l of await db.links.toArray()) {
+      const url = hostOf(l.url) === from ? replaceHost(l.url, from, target) : l.url;
+      if (url === l.url || !cleanUrl(url)) continue;
+      before.push(l);
+      await db.links.update(l.id, { url, broken: false, failedEpisodes: undefined, editedAt: at });
+    }
+    const list = await getSetting<Site[] | undefined>('sites', undefined);
+    if (list?.some((s) => hostOf(s.url) === from)) {
+      sites = { before: list, after: list.map((s) => (hostOf(s.url) === from ? { ...s, url: replaceHost(s.url, from, target) } : s)) };
+      await setSetting('sites', sites.after);
     }
   });
-  return n;
+  const undo = () =>
+    db.transaction('rw', db.links, db.settings, async () => {
+      for (const l of before) {
+        const cur = await db.links.get(l.id);
+        if (cur?.editedAt === at) await db.links.put({ ...l, usedAt: cur.usedAt }); // untouched since the move
+      }
+      if (sites && JSON.stringify(await getSetting('sites', undefined)) === JSON.stringify(sites.after)) await setSetting('sites', sites.before);
+    });
+  return { n: before.length, sites: sites ? sites.after.filter((s, i) => s !== sites!.before[i]).length : 0, undo };
 }

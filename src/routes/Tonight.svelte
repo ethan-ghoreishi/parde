@@ -109,6 +109,14 @@
     tried = { titleId: t.id, src, ep };
     await editLink(src.link.id, { usedAt: now() }).catch((e) => toast(errorText(e), 'error'));
   }
+  /** Nothing else saved: say this one failed, and open the sources, where your other sites and a moved address are offered. */
+  async function findAnother(t: Title) {
+    const prior = tried;
+    if (!prior) return;
+    await markSource(prior.src.link.id, true, prior.ep?.season, prior.ep?.number).catch((e) => toast(errorText(e), 'error'));
+    tried = null;
+    openSheet(t, prior.ep);
+  }
   async function tryNext(t: Title, next: Resolved) {
     const prior = tried;
     if (!prior) return;
@@ -176,7 +184,7 @@
     <p class="small tried" role="status">
       <span class="muted">{tried.src.link.label || hostOf(tried.src.url)} didn't work?</span>
       {#if next}<button class="small" onclick={() => tryNext(t, next)}>Try {next.link.label || hostOf(next.url)} ↗</button>
-      {:else}<span class="muted">No other source saved: add one under Sources.</span>{/if}
+      {:else}<button class="small" onclick={() => findAnother(t)}>Find another way</button>{/if}
     </p>
   {/if}
 {/snippet}

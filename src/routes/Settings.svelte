@@ -5,9 +5,9 @@
   import { buildBackup, saveBackup, shareBackup, parseBackup, restore, undoRestore, undoInfo, type Backup, type Restored } from '../lib/backup';
   import { moveDomain, persistStorage } from '../lib/actions';
   import { hostOf } from '../lib/links';
-  import { DEFAULT_SITES, validSite, type Site } from '../lib/sites';
+  import { DEFAULT_SITES, newSite, validSite, type Site } from '../lib/sites';
   import { formatDay, ago } from '../lib/format';
-  import { toast, errorText } from '../lib/ui.svelte';
+  import { toast, errorText, undoable } from '../lib/ui.svelte';
   import { forgetShelves } from './Discover.svelte';
 
   const data = live(
@@ -130,8 +130,8 @@
   let siteName = $state('');
   let siteUrlIn = $state('');
   async function addSite() {
-    const s = { name: siteName.trim(), url: siteUrlIn.trim() };
-    if (!validSite(s)) return toast('Give it a name and a search address containing {q}', 'error');
+    const s = newSite(siteName, siteUrlIn);
+    if (!validSite(s)) return toast('Give it a name and a web address', 'error');
     await setSetting('sites', [...data.value.sites, s]);
     siteName = '';
     siteUrlIn = '';
@@ -152,8 +152,8 @@
   let newDomain = $state('');
   async function doMove(from: string) {
     try {
-      const n = await moveDomain(from, newDomain);
-      toast(`Updated ${n} link${n === 1 ? '' : 's'}`);
+      const { n, sites, undo } = await moveDomain(from, newDomain);
+      undoable(`Updated ${n} link${n === 1 ? '' : 's'}${sites ? ` and ${sites} search site${sites === 1 ? '' : 's'}` : ''}`, undo);
       moving = null;
       newDomain = '';
     } catch (e) {
@@ -226,7 +226,8 @@
 
 <section class="section card stack">
   <h2>Sites to search when a link breaks</h2>
-  <p class="small muted">Shown as “Find on …” under every source list. Use <code>{'{q}'}</code> where the title goes, and <code>{'{ss}'}</code>/<code>{'{ee}'}</code> if it can search for an episode.</p>
+  <p class="small muted">Your backups for when the usual site is down, shown as “Find on …” under every source list. Easiest: search the site for <strong>parde</strong> and paste the results page’s address; Parde puts each title where “parde” was. A plain home page works too: Parde copies the title for you to paste into its search.</p>
+  <p class="small muted">Parde can’t check whether a site is up: browsers don’t let one site test another, and a page that loads may still not play. You’ll know when you open it; “Doesn’t work” remembers.</p>
   <ul class="list">
     {#each data.value.sites as s, i}
       <li class="spread"><span><strong>{s.name}</strong> <span class="small muted break">{s.url}</span></span><button class="small ghost danger" onclick={() => removeSite(i)} aria-label="Remove {s.name}">Remove</button></li>
@@ -234,7 +235,7 @@
   </ul>
   <form class="row" onsubmit={(e) => { e.preventDefault(); addSite(); }}>
     <input type="text" bind:value={siteName} placeholder="Name" aria-label="Site name" style="flex: 1 1 120px; width: auto" />
-    <input type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={siteUrlIn} placeholder={'https://example.org/search?q={q}'} aria-label="Search address" style="flex: 3 1 240px; width: auto" />
+    <input type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={siteUrlIn} placeholder="https://example.org/search?q=parde" aria-label="Search or home page address" style="flex: 3 1 240px; width: auto" />
     <button type="submit">Add site</button>
   </form>
 </section>
@@ -244,7 +245,7 @@
   {#if !hosts.length}
     <p class="small muted">Links you save on films and episodes are grouped here by site.</p>
   {:else}
-    <p class="small muted">When a site moves to a new address, update every saved link at once.</p>
+    <p class="small muted">When a site moves to a new address, point every saved link there at once (same page paths; you can undo it).</p>
     <ul class="list">
       {#each hosts as [h, n] (h)}
         <li>

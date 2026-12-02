@@ -2,12 +2,12 @@
   import type { Link, Title } from '../lib/db';
   import { resolveLinks, hostOf, isPattern, suggestPattern, openExternal, cleanUrl, expand, type Level } from '../lib/links';
   import { code } from '../lib/schedule';
-  import { addLink, deleteLink, editLink, markSource } from '../lib/actions';
+  import { addLink, deleteLink, editLink, markSource, moveDomain } from '../lib/actions';
   import { copy, toast, undoable, errorText } from '../lib/ui.svelte';
   import { now } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { getSetting } from '../lib/db';
-  import { DEFAULT_SITES, siteUrl, validSite, type Site } from '../lib/sites';
+  import { DEFAULT_SITES, searches, siteUrl, validSite, type Site } from '../lib/sites';
 
   let {
     title,
@@ -34,6 +34,11 @@
 
   const working = $derived(resolved.filter((r) => !r.broken));
   const broken = $derived(resolved.filter((r) => r.broken));
+  /** The source you just said does not work; with none working at all, the first that does not. */
+  let failed = $state.raw<Link | null>(null);
+  const stuck = $derived(failed ?? (!working.length ? (broken[0]?.link ?? null) : null));
+  let moving = $state(false);
+  let newHost = $state('');
   const suggestion = $derived(isEpisode && scope === 'episode' ? suggestPattern(url.trim(), season!, episode!) : null);
 
   const levelText: Record<Level, string> = { episode: 'this episode', season: 'this season', show: 'whole series', title: '' };
@@ -77,10 +82,28 @@
       toast(errorText(e), 'error');
       return;
     }
-    if (on) {
-      const next = working.find((r) => r.link.id !== l.id);
-      toast(next ? `Marked broken. Next: ${next.link.label || hostOf(next.url)}` : 'Marked broken. Add another source.', 'ok', next ? { label: `Open ${next.link.label || hostOf(next.url)}`, run: () => open(next) } : undefined);
+    failed = on ? l : null;
+    moving = false;
+  }
+
+  async function move() {
+    if (!stuck) return;
+    const from = hostOf(stuck.url);
+    try {
+      const { n, sites, undo } = await moveDomain(from, newHost);
+      undoable(`${n} saved link${n === 1 ? '' : 's'}${sites ? ` and ${sites} search site${sites === 1 ? '' : 's'}` : ''} now point to ${newHost.trim().replace(/^https?:\/\/(www\.)?/, '').replace(/[/?#].*$/, '')}`, undo);
+      failed = null;
+      moving = false;
+      newHost = '';
+    } catch (e) {
+      toast(errorText(e), 'error');
     }
+  }
+
+  /** A home page cannot be told what to search for: the title goes on the clipboard, to paste into its search. */
+  function find(s: Site) {
+    if (!searches(s)) copy(title.name, `Copied “${title.name}”: paste it into ${s.name}'s search`);
+    adding = true; // ready for the page you find there
   }
 
   async function remove(l: Link) {
@@ -123,6 +146,32 @@
     {/if}
   {/if}
 
+  {#if stuck && !adding}
+    {@const name = stuck.label || hostOf(stuck.url)}
+    {@const other = working.find((r) => r.link.id !== stuck.id)}
+    <div class="rescue card" role="group" aria-label="Find another way to watch">
+      <div class="spread">
+        <p class="small"><strong>{name} isn’t working{isEpisode ? ' for this episode' : ''}.</strong></p>
+        {#if failed}<button class="small ghost" onclick={() => (failed = null)} aria-label="Close">✕</button>{/if}
+      </div>
+      <div class="row">
+        {#if other}<button class="small primary wrap" onclick={() => open(other)}>Try {other.link.label || hostOf(other.url)} ↗</button>{/if}
+        {@render findOn()}
+        <button class="small" onclick={() => (adding = true)}>Paste a page you found</button>
+      </div>
+      {#if moving}
+        <form class="row" onsubmit={(e) => { e.preventDefault(); move(); }}>
+          <label class="sr-only" for="host-{uidp}">New address for {hostOf(stuck.url)}</label>
+          <input id="host-{uidp}" type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={newHost} placeholder="new-address.example" autocomplete="off" {@attach (el) => el.focus()} />
+          <button class="small primary" type="submit" disabled={!newHost.trim()}>Move my links</button>
+        </form>
+        <p class="small muted">Every saved link and search site on {hostOf(stuck.url)} will use the new address with the same page path. If the site rearranged its pages, one may still not open: find it there and paste it. You can undo this.</p>
+      {:else}
+        <button class="small ghost moved" onclick={() => (moving = true)}>{hostOf(stuck.url)} moved to a new address?</button>
+      {/if}
+    </div>
+  {/if}
+
   {#if adding}
     <form class="add card" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <label for="src-url-{uidp}">Link</label>
@@ -156,14 +205,22 @@
     </form>
   {/if}
 
-  <div class="find row small">
-    <span class="muted">Find on</span>
-    {#each sites.value.filter(validSite) as s}
-      <a href={siteHref(s)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{s.name} ↗</a>
-    {/each}
-    <a href="#/settings" class="muted">edit sites</a>
-  </div>
+  {#if !stuck || adding}
+    <div class="find row small">
+      <span class="muted">Find on</span>
+      {#each sites.value.filter(validSite) as s}
+        <a href={siteHref(s)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(s)}>{s.name} ↗</a>
+      {/each}
+      <a href="#/settings" class="muted">edit sites</a>
+    </div>
+  {/if}
 </section>
+
+{#snippet findOn()}
+  {#each sites.value.filter(validSite) as s}
+    <a class="btn small" href={siteHref(s)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(s)}>{searches(s) ? 'Search' : 'Open'} {s.name} ↗</a>
+  {/each}
+{/snippet}
 
 {#snippet row(r: (typeof resolved)[number])}
   <li class:dim={r.broken}>
@@ -219,5 +276,9 @@
   .suggest code { word-break: break-all; }
   .edit { display: grid; gap: 0.4rem; }
   .find { gap: 0.75rem; margin-top: 0.25rem; }
+  .rescue { display: grid; gap: 0.5rem; border-color: var(--accent); }
+  .rescue p { margin: 0; }
+  .moved { justify-self: start; color: var(--accent); white-space: normal; text-align: left; }
+  .rescue input { flex: 1 1 12rem; width: auto; min-width: 0; }
   .find a { text-decoration: none; }
 </style>

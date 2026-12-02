@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { db, type Episode, type Title } from '../../src/lib/db';
+import { db, getSetting, setSetting, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore, undoInfo } from '../../src/lib/backup';
 import { onCalendar } from '../../src/lib/schedule';
-import { logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
+import { editLink, logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
   id, kind: 'film', name: id, genres: [], people: [], subjects: [], countries: [], languages: [], critics: [],
@@ -372,11 +372,23 @@ describe('links', () => {
     const l = await addLink('wd:Q2', 'https://www.old.to/{s}/{e}');
     await db.links.update(l.id, { broken: true });
     await addLink('wd:Q3', 'https://other.to/a');
-    expect(await moveDomain('old.to', 'https://new.se/')).toBe(2);
+    await setSetting('sites', [{ name: 'Old', url: 'https://old.to/search?k={q}' }, { name: 'Other', url: 'https://other.to/?q={q}' }]);
+    const moved = await moveDomain('old.to', 'https://new.se/');
+    expect([moved.n, moved.sites]).toEqual([2, 1]);
     const urls = (await db.links.toArray()).map((x) => x.url).sort();
     expect(urls).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.new.se/{s}/{e}']);
     expect((await db.links.get(l.id))?.broken).toBe(false);
+    expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://new.se/search?k={q}');
     await expect(moveDomain('old.to', 'not a domain')).rejects.toThrow();
+    await expect(moveDomain('new.se', 'new.se')).rejects.toThrow();
+
+    // Undo puts back the old addresses and marks, except on a link you have changed since.
+    const first = (await db.links.toArray()).find((x) => x.url === 'https://new.se/a')!;
+    await editLink(first.id, { label: 'Mine now' });
+    await moved.undo();
+    expect((await db.links.toArray()).map((x) => x.url).sort()).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.old.to/{s}/{e}']);
+    expect((await db.links.get(l.id))?.broken).toBe(true);
+    expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://old.to/search?k={q}');
   });
 });
 
@@ -394,5 +406,17 @@ describe('show sync', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+import { newSite, validSite } from '../../src/lib/sites';
+describe('backup sites', () => {
+  it('takes a search you ran for "parde", a {q} address, or a plain home page', () => {
+    expect(newSite(' Mirror ', 'https://parde-mirror.example/search?keyword=parde').url).toBe('https://parde-mirror.example/search?keyword={q}');
+    expect(newSite('A', 'https://a.example/s/{q}?parde=1').url).toBe('https://a.example/s/{q}?parde=1');
+    expect(newSite('Home', 'backup.example')).toEqual({ name: 'Home', url: 'https://backup.example' });
+    expect(validSite(newSite('Home', 'backup.example'))).toBe(true);
+    expect(validSite(newSite('', 'backup.example'))).toBe(false);
+    expect(validSite(newSite('Bad', 'javascript:alert(1)'))).toBe(false);
   });
 });
