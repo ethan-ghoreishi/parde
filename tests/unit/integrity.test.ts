@@ -584,3 +584,83 @@ describe('upgrading the stored collection', () => {
     back.close();
   });
 });
+
+describe('undoing restores', () => {
+  it('the wrong file replaced, then another merged in: undo still returns your own collection', async () => {
+    await db.titles.add(T('wd:Q1', { rating: 10 }));
+    await restore(parsed({ titles: [T('wd:Q2')] }).backup, 'replace');
+    await restore(parsed({ titles: [T('wd:Q3')] }).backup, 'merge');
+    await undoRestore();
+    expect(await db.titles.toCollection().primaryKeys()).toEqual(['wd:Q1']);
+  });
+  it('a file from a device whose clock runs ahead does not cost you the copy of your own collection', async () => {
+    await db.titles.add(T('wd:Q1', { rating: 10 }));
+    await restore(parsed({ titles: [T('wd:Q2', { updatedAt: '2099-01-01T00:00:00Z' })] }).backup, 'replace');
+    await restore(parsed({ titles: [T('wd:Q3')] }).backup, 'replace');
+    await undoRestore();
+    expect(await db.titles.toCollection().primaryKeys()).toEqual(['wd:Q1']);
+  });
+  it('a background refresh in between is not a change of yours', async () => {
+    await db.titles.add(T('wd:Q1', { rating: 10 }));
+    await restore(parsed({ titles: [show({ showStatus: 'Ended' })], episodes: [E(1, 1), E(2, 2)], seen: [{ episodeId: 1, titleId: 'tvm:7', seenAt: '2026-01-01T00:00:00Z' }] }).backup, 'replace');
+    await refreshWith(reply([raw(11, 1), raw(2, 2)], { status: 'Ended' })); // E1 listed again under a new id: its mark moves
+    await restore(parsed({ titles: [T('wd:Q3')] }).backup, 'replace');
+    await undoRestore();
+    expect(await db.titles.toCollection().primaryKeys()).toEqual(['wd:Q1']);
+  });
+  it.each([
+    ['a viewing logged', async () => logWatch({ id: 'wd:Q2' }, { date: '2026-01-01', together: false })],
+    ['a partner named', async () => db.settings.put({ key: 'partner', value: 'Sam' })],
+    ['a source renamed', async () => db.links.update('l', { label: 'Home' })],
+  ])('but %s in between is what an undo returns to', async (_, act) => {
+    await db.titles.add(T('wd:Q1'));
+    await restore(parsed({ titles: [T('wd:Q2')], links: [{ id: 'l', titleId: 'wd:Q2', url: 'https://a.org/', addedAt: '2026-01-01T00:00:00Z' }] }).backup, 'replace');
+    await act();
+    const between = await buildBackup();
+    await restore(parsed({ titles: [T('wd:Q3')] }).backup, 'replace');
+    await undoRestore();
+    expect(await buildBackup().then((b) => b.data)).toEqual({ ...between.data, settings: between.data.settings });
+  });
+});
+
+describe('merging what two copies said', () => {
+  it('two notes with no edit times are both kept whichever copy was edited last, and the same either way round', async () => {
+    const older = T('wd:Q1', { note: 'theirs', updatedAt: '2026-01-02T00:00:00Z' });
+    const newer = T('wd:Q1', { note: 'mine', updatedAt: '2026-02-02T00:00:00Z' });
+    await db.titles.add(newer);
+    await restore(parsed({ titles: [older] }).backup, 'merge');
+    const here = (await get('wd:Q1')).note!;
+    expect(here).toContain('mine');
+    expect(here).toContain('theirs');
+    expect(here.indexOf('mine')).toBeLessThan(here.indexOf('theirs')); // the newer first
+    await db.titles.clear();
+    await db.titles.add(older);
+    await restore(parsed({ titles: [newer] }).backup, 'merge');
+    expect((await get('wd:Q1')).note).toBe(here);
+  });
+  it('two edits stamped at the same moment settle the same way on both devices', async () => {
+    const at = '2026-12-01T00:00:00Z';
+    const a = T('wd:Q1', { rating: 6, updatedAt: at, edited: { rating: at } });
+    const b = T('wd:Q1', { rating: 8, updatedAt: at, edited: { rating: at } });
+    await db.titles.add(a);
+    await restore(parsed({ titles: [b] }).backup, 'merge');
+    const one = (await get('wd:Q1')).rating;
+    await db.titles.clear();
+    await db.titles.add(b);
+    await restore(parsed({ titles: [a] }).backup, 'merge');
+    expect((await get('wd:Q1')).rating).toBe(one);
+  });
+  it('a merge tells apart what you removed here from marks that do not fit this schedule', async () => {
+    await db.titles.add(show());
+    await db.episodes.bulkAdd([E(1, 1)]);
+    await db.removed.put({ key: 'seen:1', at: '2026-06-01T00:00:00Z' });
+    await db.episodes.add({ ...E(2, 2), titleId: 'tvm:8' });
+    const r = await restore(parsed({ titles: [show()], seen: [{ episodeId: 1, titleId: 'tvm:7', seenAt: '2026-01-01T00:00:00Z' }, { episodeId: 2, titleId: 'tvm:7', seenAt: '2026-01-01T00:00:00Z' }] }).backup, 'merge');
+    expect(r).toMatchObject({ leftOut: 1, misfit: 1, marks: 0 });
+  });
+  it('replacing says how many titles were only here', async () => {
+    await db.titles.bulkAdd([T('wd:Q1'), T('wd:Q2')]);
+    const r = await restore(parsed({ titles: [T('wd:Q2'), T('wd:Q3')] }).backup, 'replace');
+    expect(r).toMatchObject({ added: 2, dropped: 1 });
+  });
+});

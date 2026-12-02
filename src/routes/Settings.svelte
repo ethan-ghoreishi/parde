@@ -53,14 +53,22 @@
 
   let unreadable = $state<string[]>([]);
   const n = (x: number, one: string, many = `${one}s`) => `${x} ${x === 1 ? one : many}`;
-  function summary(r: Restored): string {
-    if (r.mode === 'replace') return `Replaced: ${n(r.added, 'title')}, ${n(r.marks, 'episode')} seen, ${n(r.links, 'source')}, ${n(r.watches, 'viewing')}.`;
+  function summary(r: Restored, unreadable: number): string {
+    const skipped = unreadable ? ` ${n(unreadable, 'record')} that could not be read ${unreadable === 1 ? 'was' : 'were'} left out.` : '';
+    if (r.mode === 'replace') {
+      const only = r.dropped ? ` ${n(r.dropped, 'title')} that ${r.dropped === 1 ? 'was' : 'were'} only here ${r.dropped === 1 ? 'is' : 'are'} in the undo copy.` : '';
+      return `Replaced: ${n(r.added, 'title')}, ${n(r.marks, 'episode')} seen, ${n(r.links, 'source')}, ${n(r.watches, 'viewing')}.${only}${skipped}`;
+    }
     const parts = [
       r.added && `${n(r.added, 'title')} added`, r.updated && `${n(r.updated, 'title')} updated`, r.marks && `${n(r.marks, 'episode')} marked seen`,
       r.links && `${n(r.links, 'source')} added`, r.linkEdits && `${n(r.linkEdits, 'source')} updated`,
-      r.watches && `${n(r.watches, 'viewing')} added`, r.passes && `${n(r.passes, 'passed title')} added`,
+      r.watches && `${n(r.watches, 'viewing')} added`, r.passes && `${n(r.passes, 'passed title')} added`, r.settings && `${n(r.settings, 'setting')} added`,
     ].filter(Boolean);
-    return `${parts.length ? `Merged: ${parts.join(', ')}.` : 'Nothing new in that file.'}${r.leftOut ? ` ${n(r.leftOut, 'thing')} you removed here since ${r.leftOut === 1 ? 'was' : 'were'} left out.` : ''}`;
+    const left = [
+      r.leftOut && `${n(r.leftOut, 'thing')} you removed here since ${r.leftOut === 1 ? 'was' : 'were'} left out.`,
+      r.misfit && `${n(r.misfit, 'seen mark')} for episodes another series has here ${r.misfit === 1 ? 'was' : 'were'} left out.`,
+    ].filter(Boolean);
+    return `${parts.length ? `Merged: ${parts.join(', ')}.` : 'Nothing new in that file.'}${left.length ? ` ${left.join(' ')}` : ''}${skipped}`;
   }
   let done = $state('');
 
@@ -92,7 +100,7 @@
     if (mode === 'replace' && !confirm(`Replace everything in this browser with ${pending.name}? What is here now is kept aside so you can undo this straight afterwards.`)) return;
     restoring = true;
     try {
-      done = summary(await restore(pending.backup, mode));
+      done = summary(await restore(pending.backup, mode), pending.problems.length);
       forgetShelves();
       pending = null;
       toast(mode === 'merge' ? 'Merged' : 'Restored', 'ok', { label: 'Undo', run: () => undo(false) });
@@ -186,7 +194,7 @@
           {#if pending.problems.length > 5}<p>…and {pending.problems.length - 5} more.</p>{/if}
         </div>
       {/if}
-      <p class="small muted">Merge adds what is missing and keeps the newest edit of each thing. What you removed here stays removed, unless the file has a later change to it. Either way can be undone.</p>
+      <p class="small muted">Merge adds what is missing and keeps the newest edit of each thing; your settings here are kept. What you removed here stays removed, unless the file has a later change to it. Either way can be undone, and several restores in a row, with nothing changed in between, are undone together.</p>
     </div>
   {/if}
   {#if done}<p class="small" role="status">{done}</p>{/if}

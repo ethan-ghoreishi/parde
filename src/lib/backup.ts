@@ -203,6 +203,8 @@ interface UndoCopy {
   data: Backup['data'];
   /** 'restore': the next step undoes a restore. 'undo': it redoes one. Older copies have no kind. */
   kind?: 'restore' | 'undo';
+  /** Fingerprint of what you had recorded just after that restore (see `yours`) */
+  after?: number;
 }
 
 export interface Restored {
@@ -217,6 +219,12 @@ export interface Restored {
   linkEdits: number;
   /** In the file, but removed or unmarked here since it was last touched there (a title counts once) */
   leftOut: number;
+  /** Marks for an episode that belongs to another series here */
+  misfit: number;
+  /** Settings this device did not have (its own are kept) */
+  settings: number;
+  /** replace: titles that were only here (they are in the undo copy) */
+  dropped: number;
 }
 
 /**
@@ -238,7 +246,9 @@ export function mergeTitle(here: Title, file: Title): Title {
   }
   for (const f of USER_FIELDS) {
     const [h, o] = [here.edited?.[f], file.edited?.[f]];
-    const from = h || o ? ((h ?? '') >= (o ?? '') ? here : file) : newer;
+    // Stamped at the same moment: either side, but the same one on every device.
+    const tie = () => ((JSON.stringify(here[f]) ?? '') >= (JSON.stringify(file[f]) ?? '') ? here : file);
+    const from = h || o ? ((h ?? '') > (o ?? '') ? here : (o ?? '') > (h ?? '') ? file : tie()) : newer;
     for (const k of f === 'expectation' ? ([f, 'expectedAt'] as const) : [f]) {
       const v = h || o ? from[k] : (newer[k] ?? older[k]);
       if (v === undefined) delete out[k];
@@ -246,9 +256,10 @@ export function mergeTitle(here: Title, file: Title): Title {
     }
     if (h || o) out.edited![f] = [h, o].filter(Boolean).sort().at(-1);
   }
-  // Two different notes and no way to tell which is newer (from before edits were dated): writing is not replaceable, keep both.
-  const [mine, kept] = [here.note?.trim(), out.note?.trim()];
-  if (!here.edited?.note && !file.edited?.note && mine && kept && !kept.includes(mine)) out.note = mine.includes(kept) ? mine : `${kept}\n\n— also noted on this device —\n${mine}`;
+  // Two different notes and no way to tell which is newer (from before edits were dated): writing is not replaceable, keep both,
+  // the more recently edited copy's first. One that already holds the other (an earlier merge) is kept as it is.
+  const [a, b] = [newer.note?.trim(), older.note?.trim()];
+  if (!here.edited?.note && !file.edited?.note && a && b) out.note = a.includes(b) ? a : b.includes(a) ? b : `${a}\n\n— also noted —\n${b}`;
   // What happened, rather than what you chose: known to one side is known. Scores were seen when they were first seen.
   const choice = [here, file].filter((t) => t.chosenAt).sort((a, b) => a.chosenAt!.localeCompare(b.chosenAt!))[0];
   if (choice) {
@@ -264,7 +275,7 @@ export function mergeTitle(here: Title, file: Title): Title {
 }
 
 async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
-  const r: Restored = { mode: 'merge', added: 0, updated: 0, marks: 0, links: 0, watches: 0, passes: 0, linkEdits: 0, leftOut: 0 };
+  const r: Restored = { mode: 'merge', added: 0, updated: 0, marks: 0, links: 0, watches: 0, passes: 0, linkEdits: 0, leftOut: 0, misfit: 0, settings: 0, dropped: 0 };
   const gone = new Map((await db.removed.toArray()).map((x) => [x.key, x.at]));
   /** Removed here, and not touched in the file since: the later decision stands. */
   const removed = (key: string, at = '') => (gone.get(key) ?? '') >= at && gone.has(key);
@@ -298,7 +309,7 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
   for (const m of file.seen as Seen[]) {
     if (seen.has(m.episodeId) || !keep(m, m.seenAt) || blocked(`seen:${m.episodeId}`, m.seenAt)) continue;
     if (eps.has(m.episodeId) && eps.get(m.episodeId)?.titleId !== m.titleId) {
-      r.leftOut++;
+      r.misfit++;
       continue;
     }
     await db.seen.put(m);
@@ -350,7 +361,9 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
   };
   for (const x of file.removed as Removed[]) if (!active(x.key) && x.at > (gone.get(x.key) ?? '')) await db.removed.put(x);
   const settings = new Set(await db.settings.toCollection().primaryKeys());
-  await db.settings.bulkAdd((file.settings as { key: string; value: unknown }[]).filter((x) => !settings.has(x.key) && x.key !== UNDO_KEY));
+  const newSettings = (file.settings as { key: string; value: unknown }[]).filter((x) => !settings.has(x.key) && x.key !== UNDO_KEY);
+  await db.settings.bulkAdd(newSettings);
+  r.settings = newSettings.filter((x) => USER_SETTINGS.includes(x.key)).length;
 
   const listed = new Set((file.episodes as Episode[]).filter((e) => !e.missingSince).map((e) => e.id));
   for (const id of touched) {
@@ -364,36 +377,68 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
 
 const sorted = (t: Title) => Object.fromEntries(Object.entries(t).filter(([k, v]) => v !== undefined && !(k === 'edited' && !Object.keys(v as object).length)).sort(([a], [b]) => a.localeCompare(b)));
 
-/** Nothing recorded here since: the copy from before the last restore is still the one worth keeping. */
-async function untouchedSince(at: string) {
-  const later = (...xs: (string | undefined)[]) => xs.some((x) => (x ?? '') > at);
-  return !(await db.titles.where('updatedAt').above(at).count()) && !(await db.seen.filter((m) => later(m.seenAt)).count()) &&
-    !(await db.links.filter((l) => later(l.addedAt, l.editedAt)).count()) && !(await db.dismissed.filter((d) => later(d.at)).count()) &&
-    !(await db.removed.filter((x) => later(x.at)).count());
+/** Settings that are yours (the rest is where Parde has got to: syncs, shelves). */
+const USER_SETTINGS = ['partner', 'sites'];
+
+/** Key order and record order do not change what it says. */
+const canon = (v: unknown) =>
+  JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x));
+
+/** cyrb53: a quick, well-mixed 53-bit hash. Only ever compared with another one made here. */
+function hash(s: string) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/**
+ * A fingerprint of what you have recorded yourself. What the background changes (schedules, details, a status the
+ * schedule implies, a mark moving to an episode's new id, the time a link was last opened) is left out, so only
+ * something you did makes it differ. Edit times, not clocks, are compared, so a file from a device whose clock is
+ * ahead changes nothing.
+ */
+async function yours(): Promise<number> {
+  const rows = [
+    (await db.titles.toArray()).map((t) => [t.id, t.updatedAt, t.edited ?? {}]),
+    (await db.seen.toArray()).map((m) => [m.titleId, m.seenAt, !!m.bulk]),
+    await db.watches.toArray(),
+    (await db.links.toArray()).map(({ usedAt: _, ...l }) => l),
+    await db.dismissed.toArray(),
+  ].map((list) => list.map(canon).sort());
+  const settings = (await db.settings.bulkGet(USER_SETTINGS)).map((x) => x?.value ?? null);
+  return hash(canon([...rows, settings]));
 }
 
 /**
  * merge: keeps everything here and adds what the file has (see mergeTitle). replace: this device becomes
  * exactly the file. Either way it is all or nothing, and what was here before is kept aside first, so the
- * restore can be undone. Two replaces in a row (the wrong file, then the right one) keep the copy from before
- * the first: the files are still files, your collection is not.
+ * restore can be undone. Restores one after another with nothing of yours changed in between (the wrong file,
+ * then the right one) are undone together: the files are still files, your collection is not.
  */
 export async function restore(backup: Backup, mode: 'merge' | 'replace', undoKind: UndoCopy['kind'] | null = 'restore'): Promise<Restored> {
   if (mode === 'replace' && backup.damaged) throw new Error('This file has records that cannot be read, so it cannot replace everything. Merge it instead.');
   return db.transaction('rw', STORES.map((s) => db.table(s)), async () => {
     const prev = (await db.settings.get(UNDO_KEY))?.value as UndoCopy | undefined;
-    const keepPrev = mode === 'replace' && undoKind === 'restore' && prev?.kind === 'restore' && (await untouchedSince(prev.at));
+    const keepPrev = undoKind === 'restore' && prev?.kind === 'restore' && prev.after !== undefined && prev.after === (await yours());
     const before = keepPrev ? prev.data : undoKind ? await snapshot() : undefined;
     let result: Restored;
     if (mode === 'replace') {
+      const inFile = new Set((backup.data.titles as Title[]).map((t) => t.id));
+      const dropped = (await db.titles.toCollection().primaryKeys()).filter((id) => !inFile.has(id as string)).length;
       for (const s of STORES) {
         await db.table(s).clear();
         await db.table(s).bulkAdd(backup.data[s] ?? []);
       }
       const n = (s: StoreName) => backup.data[s]?.length ?? 0;
-      result = { mode, added: n('titles'), updated: 0, marks: n('seen'), links: n('links'), watches: n('watches'), passes: 0, linkEdits: 0, leftOut: 0 };
+      result = { mode, added: n('titles'), updated: 0, marks: n('seen'), links: n('links'), watches: n('watches'), passes: n('dismissed'), linkEdits: 0, leftOut: 0, misfit: 0, settings: 0, dropped };
     } else result = await merge(backup.data);
-    if (before && undoKind) await db.settings.put({ key: UNDO_KEY, value: { at: now(), data: before, kind: undoKind } satisfies UndoCopy });
+    if (before && undoKind) await db.settings.put({ key: UNDO_KEY, value: { at: now(), data: before, kind: undoKind, after: await yours() } satisfies UndoCopy });
     return result;
   });
 }
