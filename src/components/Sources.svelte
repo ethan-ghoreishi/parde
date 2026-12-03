@@ -129,7 +129,7 @@
         {@render row(r)}
       {/each}
     </ul>
-  {:else if !adding}
+  {:else if !adding && !stuck}
     <p class="muted small">No {broken.length ? 'working ' : ''}source saved{isEpisode ? ' for this episode' : ''}. Add the link you watch on, or find one below.</p>
   {/if}
 
