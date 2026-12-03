@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { db, type Episode, type Title } from '../../src/lib/db';
+import { db, getSetting, setSetting, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore, undoInfo } from '../../src/lib/backup';
 import { onCalendar } from '../../src/lib/schedule';
-import { logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
+import { editLink, movedText, logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
   id, kind: 'film', name: id, genres: [], people: [], subjects: [], countries: [], languages: [], critics: [],
@@ -232,10 +232,10 @@ describe('series progress', () => {
 
 describe('skipped episodes', () => {
   beforeEach(async () => {
-    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', followed: true, status: 'watching' }));
+    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [4], followed: true, status: 'watching' }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3), E(4, 4)]);
   });
-  it('an unmarked earlier episode holds back neither Up next nor finishing', async () => {
+  it('an unmarked earlier episode does not hold back Up next, but prevents automatic finish', async () => {
     await db.seen.bulkPut([1, 3].map((episodeId) => ({ episodeId, titleId: 'tvm:1', seenAt: 'x' })));
     const { progress } = await import('../../src/lib/schedule');
     const p = progress(await db.episodes.toArray(), new Set([1, 3]));
@@ -243,11 +243,12 @@ describe('skipped episodes', () => {
     expect(p.skipped).toBe(1);
     expect(p.unseenAired).toBe(1);
     await setSeen(E(4, 4), true);
-    expect((await db.titles.get('tvm:1'))?.status).toBe('watched');
+    expect((await db.titles.get('tvm:1'))?.status).toBe('watching');
     await setSeen(E(2, 2), true);
     expect((await db.titles.get('tvm:1'))?.status).toBe('watched');
   });
   it('ticking the last episode by mistake and unticking it leaves no finish date behind', async () => {
+    await seenUpTo(E(3, 3));
     await setSeen(E(4, 4), true);
     expect(await db.titles.get('tvm:1')).toMatchObject({ status: 'watched', finishedAt: expect.any(String) });
     await setSeen(E(4, 4), false);
@@ -325,7 +326,7 @@ describe('episode refresh', () => {
 
 describe('episodes', () => {
   beforeEach(async () => {
-    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', followed: true }));
+    await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [3], followed: true }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3)]);
   });
   it('starting a show moves it to watching; finishing an ended one marks it watched', async () => {
@@ -372,11 +373,28 @@ describe('links', () => {
     const l = await addLink('wd:Q2', 'https://www.old.to/{s}/{e}');
     await db.links.update(l.id, { broken: true });
     await addLink('wd:Q3', 'https://other.to/a');
-    expect(await moveDomain('old.to', 'https://new.se/')).toBe(2);
+    await setSetting('sites', [{ name: 'Old', url: 'https://old.to/search?k={q}' }, { name: 'Other', url: 'https://other.to/?q={q}' }]);
+    const moved = await moveDomain('old.to', 'https://new.se/');
+    expect([moved.n, moved.sites, moved.to]).toEqual([2, 1, 'new.se']);
+    expect(movedText(moved)).toBe('2 saved links and 1 search site now point to new.se');
+    expect(movedText({ n: 1, sites: 0, to: 'x.org' })).toBe('1 saved link now points to x.org');
     const urls = (await db.links.toArray()).map((x) => x.url).sort();
-    expect(urls).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.new.se/{s}/{e}']);
+    expect(urls).toEqual(['https://new.se/a', 'https://new.se/{s}/{e}', 'https://other.to/a']);
     expect((await db.links.get(l.id))?.broken).toBe(false);
+    expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://new.se/search?k={q}');
     await expect(moveDomain('old.to', 'not a domain')).rejects.toThrow();
+    await expect(moveDomain('new.se', 'new.se')).rejects.toThrow();
+
+    // Undo puts back the old addresses and marks, except on a link you have changed since.
+    const first = (await db.links.toArray()).find((x) => x.url === 'https://new.se/a')!;
+    await editLink(first.id, { label: 'Mine now' });
+    const extra = { name: 'Later', url: 'https://later.example' };
+    await setSetting('sites', [...await getSetting('sites', [] as typeof extra[]), extra]);
+    expect(await moved.undo()).toBe('2 restored. Later changes were kept.');
+    expect((await db.links.toArray()).map((x) => x.url).sort()).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.old.to/{s}/{e}']);
+    expect((await db.links.get(l.id))?.broken).toBe(true);
+    expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://old.to/search?k={q}');
+    expect((await getSetting('sites', [] as typeof extra[])).at(-1)).toEqual(extra);
   });
 });
 
@@ -394,5 +412,17 @@ describe('show sync', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+import { newSite, validSite } from '../../src/lib/sites';
+describe('backup sites', () => {
+  it('takes a search you ran for "parde", a {q} address, or a plain home page', () => {
+    expect(newSite(' Mirror ', 'https://parde-mirror.example/search?keyword=parde').url).toBe('https://parde-mirror.example/search?keyword={q}');
+    expect(newSite('A', 'https://a.example/s/{q}?parde=1').url).toBe('https://a.example/s/{q}?parde=1');
+    expect(newSite('Home', 'backup.example')).toEqual({ name: 'Home', url: 'https://backup.example' });
+    expect(validSite(newSite('Home', 'backup.example'))).toBe(true);
+    expect(validSite(newSite('', 'backup.example'))).toBe(false);
+    expect(validSite(newSite('Bad', 'javascript:alert(1)'))).toBe(false);
   });
 });

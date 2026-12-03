@@ -127,6 +127,16 @@ describe('a premise', () => {
   it('says what it is, then what happens', () => {
     expect(premise('Heat is a 1995 American crime film. It stars Al Pacino. The film follows a detective and a thief. It was acclaimed.')).toBe('Heat is a 1995 American crime film. The film follows a detective and a thief.');
   });
+  it('comes from the opening paragraphs, not a later one about a spin-off', () => {
+    // Shaped like a sitcom's Wikipedia lead: credits first, the premise in the second paragraph, a spin-off in the fourth.
+    const lead = [
+      'Lab Coats is an American sitcom created by Ann Lee and Bo Park. It aired on a network from 2007 to 2019.',
+      'The show originally centered on five friends living in Pasadena, California.',
+      'The cast became among the best-paid actors on television.',
+      'A sequel series, Another Show, premiered in 2024. It follows a young couple in Texas.',
+    ].join('\n');
+    expect(premise(lead)).toBe('Lab Coats is an American sitcom created by Ann Lee and Bo Park. The show originally centered on five friends living in Pasadena, California.');
+  });
   it('does not stop at initials or titles', () => {
     expect(premise('L.A. Takedown is a 1989 film. It tells of Dr. No and Mr. Big in L.A. Later it was remade.')).toMatch(/^L\.A\. Takedown is a 1989 film\. It tells of Dr\. No and Mr\. Big/);
     expect(premise('One sentence only')).toBe('One sentence only');

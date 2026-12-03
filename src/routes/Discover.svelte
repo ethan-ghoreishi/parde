@@ -5,8 +5,11 @@
   import type { Thread as W } from '../lib/discover';
   /** The shelves you were at, so opening a title and coming Back finds them as you left them. */
   const shelves = new Map<string, { thread: W; found: F[]; items: F[]; metas: Map<string, M>; pics: Record<string, string>; shown: Set<string>; open: string | null }>();
-  /** Added from a shelf on this visit, with when: undone here only while it is still that same record */
-  const added = new SvelteMap<string, { at: string; passed?: D }>();
+  /**
+   * Added from a shelf on this visit: undone here only while it is that same record, holding just what was done to it
+   * here (`holds`). A source, a viewing, an episode marked or an edit anywhere else is yours to keep, and ends the undo.
+   */
+  const added = new SvelteMap<string, { passed?: D; holds: string }>();
   let lastKey = 'known';
   // Somewhere new each visit, and the same for as long as it lasts.
   let turn = Math.floor(Math.random() * 12);
@@ -26,7 +29,7 @@
   import { route, titleHref } from '../lib/router.svelte';
   import { filmMetas, posters, type Find, type Meta } from '../lib/api/wiki';
   import { findShow, showForImdb } from '../lib/api/tvmaze';
-  import { addFilm, addShow, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
+  import { storeFilm, storeShow, titleHolding, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
   import { KNOWN, REVISIT, SERIES, insight, lookUp, offer, premise, revisitCandidates, shelf, threadOf, threads, type Thread } from '../lib/discover';
   import { toast, undoable, errorText, ui } from '../lib/ui.svelte';
   import { runtime } from '../lib/format';
@@ -38,11 +41,15 @@
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
 
   const data = live(
-    () => async () => ({
-      titles: await db.titles.toArray(),
-      dismissed: (await db.dismissed.toArray()).sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')),
-    }),
-    { titles: [] as Title[], dismissed: [] as D[] },
+    () => {
+      const ids = [...added.keys()];
+      return async () => ({
+        titles: await db.titles.toArray(),
+        dismissed: (await db.dismissed.toArray()).sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')),
+        holds: new Map(await Promise.all(ids.map(async (id) => [id, await titleHolding(id)] as const))),
+      });
+    },
+    { titles: [] as Title[], dismissed: [] as D[], holds: new Map<string, string>() },
   );
   const library = $derived(data.value.titles);
   const all = $derived(threads(library));
@@ -50,6 +57,8 @@
   let ways = $state.raw<Thread[]>([]);
 
   let thread = $state.raw<Thread | undefined>();
+  /** On a second look: the shelf it was taken from */
+  let backTo = $state.raw<Thread | undefined>();
   let found = $state.raw<Find[]>([]);
   let items = $state.raw<Find[]>([]);
   let metas = $state.raw(new Map<string, Meta>());
@@ -80,7 +89,8 @@
     if (!data.ready) return;
     untrack(() => {
       const t = threadOf(key ?? lastKey, library, name) ?? KNOWN;
-      lastKey = t.key;
+      if (t.key !== REVISIT.key) lastKey = t.key; // a second look is a side trip: Discover goes back to your shelf
+      backTo = t.key === REVISIT.key ? (threadOf(lastKey, library) ?? KNOWN) : undefined;
       ways = offer(all, turn).filter((x) => x.key !== t.key);
       let cached = shelves.get(t.key);
       // Every title on it decided since: a new second look, not the old one.
@@ -206,22 +216,20 @@
   }
 
   async function add(f: Find, patch: Partial<Title>, progress?: 'all') {
-    const before = now();
     const passed = data.value.dismissed.find((d) => d.qid === f.qid);
-    let id: string;
+    let result: { id: string; added: boolean; holds?: string };
+    const m = metas.get(f.qid);
     if (f.kind === 'film') {
-      id = await addFilm(f.qid, patch, metas.get(f.qid) ?? {
+      result = await storeFilm(f.qid, m ?? {
         qid: f.qid, name: f.name, year: f.year, wiki: f.wiki, poster: f.wiki && pics[f.wiki], kind: 'film', genres: [], people: [], countries: [], languages: [], subjects: [], critics: [],
-      }, !metas.has(f.qid));
+      }, m ? patch : { ...patch, enrichedAt: undefined });
     } else {
-      const m = metas.get(f.qid);
       const tvm = f.tvmaze ?? (m?.imdb ? await showForImdb(m.imdb) : await findShow(f.name, f.year));
       if (!tvm) throw new Error(`${f.name} cannot be matched for certain. Use Add to choose the series.`);
-      id = await addShow(tvm, { ...patch, qid: f.qid }, progress);
+      result = await storeShow(tvm, { ...patch, qid: f.qid }, progress);
     }
-    const t = await db.titles.get(id);
-    if (!t || t.addedAt < before) throw new Error(`${f.name} is already in your library.`);
-    added.set(id, { at: t.addedAt, passed });
+    if (!result.added) throw new Error(`${f.name} is already in your library.`);
+    if (result.holds) added.set(result.id, { passed, holds: result.holds });
   }
 
   const seen = (f: Find, rating?: number) =>
@@ -235,24 +243,34 @@
 
   /** When its scores were first opened, here or before you passed on it */
   const opened = async (f: Find) => (await getSetting<Record<string, string>>('scoresSeen', {}))[f.qid] ?? (await db.dismissed.get(f.qid))?.scoresAt;
-  const want = (f: Find) => act(f, async () => add(f, { status: 'want', chosenAt: now(), choiceScores: metas.get(f.qid)?.critics ?? [], scoresAt: await opened(f) }));
+  const want = (f: Find) => act(f, async () => add(f, { status: 'want', chosenAt: now(), choiceScores: metas.get(f.qid)?.critics ?? [], choiceScoresKept: true, scoresAt: await opened(f) }));
   const pass = (f: Find) => act(f, async () =>
-    dismissTitle({ qid: f.qid, name: f.name, kind: f.kind, year: f.year, tvmaze: f.tvmaze, at: now(), critics: metas.get(f.qid)?.critics ?? [], scoresAt: await opened(f) }),
+    dismissTitle({ qid: f.qid, name: f.name, kind: f.kind, year: f.year, tvmaze: f.tvmaze, at: now(), critics: metas.get(f.qid)?.critics ?? [], choiceScoresKept: true, scoresAt: await opened(f) }),
   );
 
-  /** Still the record added here, with nothing recorded about it elsewhere: not one a restore or another page put in its place. */
-  const canUndo = (own: Title) => added.get(own.id)?.at === own.addedAt && !own.note && !own.finishedAt && !own.themes?.length && own.partnerRating === undefined;
+  /** Still the record added here, holding only what the shelf did: not one a restore or another page put in its place. */
+  const canUndo = (own: Title) => {
+    const a = added.get(own.id);
+    return !!a && a.holds === data.value.holds.get(own.id);
+  };
   const undo = (f: Find) =>
     act(f, async () => {
       const own = ownOf(f);
       if (!own) return clearDismissal(f.qid);
-      const passed = added.get(own.id)?.passed;
-      const back = await removeTitle(own.id);
+      const choice = added.get(own.id);
+      if (!choice) return;
       added.delete(own.id);
-      if (passed) await dismissTitle(passed); // it was passed on before: so it is again
+      const tables = [db.titles, db.episodes, db.seen, db.watches, db.links, db.removed, db.dismissed];
+      const back = await db.transaction('rw', tables, async () => {
+        const restoreTitle = await removeTitle(own.id, choice.holds);
+        if (choice.passed) await dismissTitle(choice.passed);
+        return restoreTitle;
+      });
       undoable(`${f.name} taken out again`, async () => {
-        if (passed) await clearDismissal(f.qid);
-        await back();
+        await db.transaction('rw', tables, async () => {
+          await back();
+          if (choice.passed && await db.titles.get(own.id)) await clearDismissal(f.qid);
+        });
       });
     });
 
@@ -284,7 +302,8 @@
       seen: own.filter((t) => t?.status === 'watched').length,
       progress: own.filter((t) => t?.status === 'watching' || t?.status === 'paused').length,
       want: own.filter((t) => t?.status === 'want').length,
-      no: items.filter((f) => !ownOf(f) && passed(f)).length,
+      // On a second look, everything was passed on before: only what you change counts.
+      no: revisit ? 0 : items.filter((f) => !ownOf(f) && passed(f)).length,
     };
     return [n.seen && `${n.seen} seen`, n.progress && `${n.progress} in progress`, n.want && `${n.want} on your list`, n.no && `${n.no} passed`].filter(Boolean).join(', ');
   });
@@ -306,7 +325,9 @@
 </div>
 
 <div class="row how">
-  {#if thread?.key !== KNOWN.key}<a class="chip" href="#/discover?from=known">{KNOWN.label}</a>{:else}<a class="chip" href={link(SERIES)}>Series only</a>{/if}
+  {#if revisit && backTo}<a class="chip" href={link(backTo)}>← Back to {backTo.label}</a>
+  {:else if thread?.key !== KNOWN.key}<a class="chip" href="#/discover?from=known">{KNOWN.label}</a>
+  {:else}<a class="chip" href={link(SERIES)}>Series only</a>{/if}
   {#if reconsider.length && !revisit}<a class="chip" href="#/discover?from=revisit">Second look</a>{/if}
   <button class="chip" onclick={() => document.getElementById('ways')?.focus()}>Other ways in ↓</button>
 </div>
@@ -330,7 +351,7 @@
     {#each items as f (f.qid)}
       {@const m = metas.get(f.qid)}
       {@const own = ownOf(f)}
-      {@const no = !own && passed(f)}
+      {@const no = !own && passed(f) && !revisit}
       {@const on = open === f.qid}
       <li>
         <button id="find-{f.qid}" class="tile" class:on class:no aria-expanded={on} aria-controls={on ? `panel-${f.qid}` : undefined} onclick={async (e) => { if (on) return close(f.qid); open = f.qid; keep(); if (!e.detail) { await tick(); document.getElementById(`heading-${f.qid}`)?.focus(); } }}>
@@ -376,7 +397,7 @@
                 <p class="label">{own.rating ? 'Change your rating' : 'How was it?'} {#if !own.rating}<span class="muted">(optional)</span>{/if}</p>
                 <Scale max={10} value={own.rating} onpick={(v) => seen(f, v)} name="Your rating of {f.name}" />
               </div>
-              {#if own.kind === 'show'}<ProgressPicker titleId={own.id} label="Seen up to" />{/if}
+              {#if own.kind === 'show'}<ProgressPicker titleId={own.id} label="Seen up to" offerFinish />{/if}
             {/if}
             <div class="row">
               {#if own.status !== 'want' && own.qid && (own.rating ?? 0) >= 7}<a class="btn small" href={link({ key: `title:${own.qid}`, label: own.name })}>More like this</a>{/if}
@@ -387,12 +408,15 @@
           {:else if no && !revisit}
             <div class="done row" role="status"><strong>Not for you.</strong> <button class="small ghost" onclick={() => undo(f)} disabled={busy[f.qid]}>Undo</button></div>
           {:else}
-            <div>
+            <div class="seen-it">
               <p class="label">{f.kind === 'show' ? 'Seen all released episodes? Rate it' : 'Seen it? Rate it'}</p>
               <Scale max={10} onpick={(v) => v && seen(f, v)} name="Seen it: your rating of {f.name}" />
-              <button class="small ghost bare" onclick={() => seen(f)} disabled={busy[f.qid]}>{f.kind === 'show' ? 'Seen all, no rating' : 'Seen it, no rating'}</button>
-              {#if f.kind === 'show'}<button class="small" onclick={() => partly(f)} disabled={busy[f.qid]}>Seen some</button>{/if}
+              <div class="row">
+                <button class="small" onclick={() => seen(f)} disabled={busy[f.qid]}>{f.kind === 'show' ? 'Seen all, no rating' : 'Seen it, no rating'}</button>
+                {#if f.kind === 'show'}<button class="small" onclick={() => partly(f)} disabled={busy[f.qid]}>Seen some</button>{/if}
+              </div>
             </div>
+            {#if revisit}<p class="label">Changed your mind?</p>{:else}<p class="label">Not seen it?</p>{/if}
             <div class="row">
               <button class="primary" onclick={() => want(f)} disabled={busy[f.qid]}>Want to watch</button>
               {#if !revisit}<button onclick={() => pass(f)} disabled={busy[f.qid]}>Not for me</button>{/if}
@@ -410,6 +434,7 @@
     <div class="row">
       {#if unseen.length}<button class="primary" onclick={another}>Next shelf</button>
         {#if tally}<a class="btn" href="#/taste">What this says about you</a>{/if}
+      {:else if revisit}<p class="small muted">That’s everything you passed on.{#if backTo}{' '}<a href={link(backTo)}>Back to {backTo.label}</a>{/if}</p>
       {:else}<p class="small muted">You’ve reached the end. Pick another route below or <button class="linkish" onclick={() => { shown = new Set(); void another(); }}>browse this one again</button>.</p>{/if}
     </div>
   </div>
@@ -433,6 +458,7 @@
   .top p { margin: 0; }
   #ways { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
   .how { margin: 0.6rem 0 0.9rem; }
+  .how a { white-space: normal; overflow-wrap: anywhere; }
   /* Each tile has room for its outline; pull that back so posters line up with the page. */
   .shelf { list-style: none; padding: 0; margin: 0 -6px; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: dense; gap: 0.75rem 0.4rem; }
   @media (max-width: 900px) { .shelf { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -451,7 +477,8 @@
   .head p { margin: 0.15rem 0 0; }
   .panel p { margin-bottom: 0; }
   .label { font-size: 0.9rem; margin: 0 0 0.35rem !important; }
-  .bare { margin-top: 0.35rem; padding-left: 0; }
+  .seen-it .row { margin-top: 0.5rem; }
+  .seen-it button { border-color: var(--field); }
   .done { background: var(--surface-2); border-radius: 10px; padding: 0.6rem 0.8rem; }
   .after { display: grid; gap: 0.6rem; margin-top: 1.25rem; }
   .after p { margin: 0; }

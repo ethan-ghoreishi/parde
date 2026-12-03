@@ -42,27 +42,31 @@ export const byOrder = (a: Episode, b: Episode) => a.season - b.season || a.numb
 export const code = (e: Pick<Episode, 'season' | 'number'>) => `S${two(e.season)}E${two(e.number)}`;
 
 /**
- * "Ended" alone does not mean our list reaches the end: it may be a partial reply. Either every season is as long as
- * TVmaze says, or the last date we hold is the one it ended on and the last season is not short. Neither alone will
- * do: lengths are often off by one or two in long seasons (The Office, Buffy), a later special can carry the end date
- * (Breaking Bad), and a season released in one day reaches the end date with its first episode. Episodes that never
- * got a date (Firefly) are not waited for.
+ * Whether our list provably reaches the end: the series has ended, every dated episode is out, and every season is
+ * exactly as long as TVmaze says. Anything less (lengths off by one or two in long seasons, as in The Office or Buffy,
+ * no lengths at all, a season dropped in one day with an episode missing) proves nothing, so Parde does not finish
+ * the series by itself: you are asked, once you have seen the last episode listed. Episodes that never got a date
+ * (Firefly) are not waited for.
  */
-export function completeSchedule(t: Pick<Title, 'showStatus' | 'endedOn' | 'episodeOrders'>, episodes: Episode[]) {
+export function completeSchedule(t: Pick<Title, 'showStatus' | 'episodeOrders'>, episodes: Episode[]) {
   const listed = episodes.filter((e) => !e.missingSince);
   const dated = listed.filter((e) => e.airdate);
   if (t.showStatus !== 'Ended' || !dated.length || dated.some((e) => !isAired(e))) return false;
   const orders = t.episodeOrders ?? [];
   const last = Math.max(...listed.map((e) => e.season));
-  if (orders.length > last) return false;
-  const inSeason = (n: number) => listed.filter((e) => e.season === n).length;
-  if (orders.length && orders.every((n, i) => n === inSeason(i + 1))) return true;
-  const order = orders[last - 1] ?? 0;
-  return dated.map((e) => e.airdate).sort().at(-1) === t.endedOn && order - inSeason(last) <= order * 0.08;
+  return orders.length === last && orders.every((n, i) => {
+    const season = listed.filter((e) => e.season === i + 1);
+    const numbers = new Set(season.map((e) => e.number));
+    return season.length === n && numbers.size === n && [...numbers].every((number) => Number.isInteger(number) && number >= 1 && number <= n);
+  });
 }
 
-/** Out, or never given a date by a series that is over: either can have been seen. */
-export const canMark = (t: Pick<Title, 'showStatus'>, e: Episode) => !e.missingSince && (isAired(e) || (!e.airdate && t.showStatus === 'Ended'));
+/**
+ * Can be ticked as seen: listed, and out. One without a date counts as out once the series is over, or once a later
+ * episode has come out (TVmaze sometimes never dates an old one). Every way of marking follows this.
+ */
+export const canMark = (t: Pick<Title, 'showStatus'>, e: Episode, episodes: Episode[]) =>
+  !e.missingSince && (isAired(e) || (!e.airdate && (t.showStatus === 'Ended' || episodes.some((x) => !x.missingSince && byOrder(x, e) > 0 && isAired(x)))));
 
 export interface Progress {
   /** The episode after the furthest one seen: where you are, even if you skipped something earlier */
@@ -77,6 +81,9 @@ export interface Progress {
   /** Out, unseen, and no longer in TVmaze's list: cannot be "next", but the series may not be over either */
   unlisted: number;
 }
+
+export const canConfirmFinish = (t: Pick<Title, 'status' | 'showStatus'>, p: Progress) =>
+  (t.status === 'watching' || t.status === 'paused') && t.showStatus === 'Ended' && !!p.lastSeen && !p.next && !p.unlisted;
 
 /** Worth showing: in TVmaze's list, or one you have seen. */
 export const isListed = (e: Pick<Episode, 'id' | 'missingSince'>, seen: Set<number>) => !e.missingSince || seen.has(e.id);

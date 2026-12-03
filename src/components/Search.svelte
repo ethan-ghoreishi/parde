@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ui, toast, errorText } from '../lib/ui.svelte';
-  import { searchFilms, type FilmHit, type PersonHit } from '../lib/api/wiki';
+  import { exactTitle, searchFilms, type FilmHit, type PersonHit } from '../lib/api/wiki';
   import { searchShows, type ShowHit } from '../lib/api/tvmaze';
   import { addFilm, addShow, update, setExpectation } from '../lib/actions';
   import { db, type Status } from '../lib/db';
@@ -23,13 +23,16 @@
   /** Items added in this session, so the row can ask a follow-up question */
   let added = $state<Record<string, Status>>({});
   let seq = 0;
+  const seriesFirst = $derived(shows.some((s) => exactTitle(ui.searchQuery, s)) && !films.some((f) => exactTitle(ui.searchQuery, f)));
 
   const ids = $derived([...films.map((f) => `wd:${f.qid}`), ...shows.map((s) => `tvm:${s.tvmaze}`)]);
   const owned = live(() => {
     const list = ids;
-    return () => db.titles.bulkGet(list);
+    const qids = films.map((f) => f.qid);
+    // A film hit may be a work you have as a series (Wikidata calls some miniseries films).
+    return async () => [...(await db.titles.bulkGet(list)), ...(await db.titles.where('qid').anyOf(qids).toArray())];
   }, []);
-  const byId = $derived(new Map(owned.value.filter((t) => !!t).map((t) => [t!.id, t!])));
+  const byId = $derived(new Map(owned.value.filter((t) => !!t).flatMap((t) => [[t!.id, t!] as const, ...(t!.qid ? [[`wd:${t!.qid}`, t!] as const] : [])])));
 
   $effect(() => {
     if (ui.searchOpen && !dialog.open) {
@@ -47,7 +50,13 @@
   let timer: ReturnType<typeof setTimeout>;
   function onInput() {
     clearTimeout(timer);
-    timer = setTimeout(run, 350);
+    seq++;
+    films = [];
+    shows = [];
+    people = [];
+    error = '';
+    loading = ui.searchQuery.trim().length >= 2;
+    if (loading) timer = setTimeout(run, 350);
   }
 
   async function run() {
@@ -75,8 +84,9 @@
     else if (s.status === 'rejected') error = `Series unavailable just now: ${errorText(s.reason)}`;
   }
 
-  async function add(kind: 'film' | 'show', key: string | number, status: Status) {
+  async function add(kind: 'film' | 'show', key: string | number, status: Status, trigger: HTMLButtonElement) {
     if (busy[key]) return;
+    const row = trigger.closest('li');
     busy[key] = true;
     try {
       // "Seen all" of a running show means caught up: marking its episodes leaves it in progress for the next season.
@@ -86,6 +96,7 @@
       toast(errorText(e), 'error');
     } finally {
       busy[key] = false;
+      if (dialog.open && row?.isConnected && (document.activeElement === document.body || document.activeElement === dialog)) row.focus({ preventScroll: true });
     }
   }
 
@@ -100,7 +111,7 @@
 
 <dialog bind:this={dialog} onclose={() => (ui.searchOpen = false)} aria-labelledby="search-h">
   <div class="dialog-body">
-    <div class="spread">
+    <div class="spread search-head">
       <h2 id="search-h">Add a film or series</h2>
       <button class="ghost icon" onclick={() => (ui.searchOpen = false)} aria-label="Close">✕</button>
     </div>
@@ -113,7 +124,7 @@
 
       {#snippet hitRow(id: string, kind: 'film' | 'show', key: string | number, name: string, desc: string, poster: string | undefined, year: number | undefined)}
         {@const own = byId.get(id)}
-        <li class="hit">
+        <li class="hit" tabindex="-1">
           <Poster src={poster} {name} size="xs" />
           <div class="info">
             <div class="name">{name}</div>
@@ -137,36 +148,47 @@
           </div>
           <div class="acts">
             {#if own}
-              <button class="small" onclick={() => open(id)}>Open</button>
+              <button class="small" onclick={() => open(own.id)}>Open</button>
               {#if !added[id]}<span class="small muted">{own.status === 'want' ? 'On list' : 'In library'}</span>{/if}
             {:else if busy[key]}
               <span class="small muted">Adding…</span>
             {:else}
-              <button class="small primary" onclick={() => add(kind, key, 'want')}>Want</button>
+              <button class="small primary" onclick={(e) => add(kind, key, 'want', e.currentTarget)}>Want</button>
               {#if kind === 'show'}
-                <button class="small" onclick={() => add(kind, key, 'watching')}>Watching</button>
+                <button class="small" onclick={(e) => add(kind, key, 'watching', e.currentTarget)}>Watching</button>
               {/if}
-              <button class="small" onclick={() => add(kind, key, 'watched')}>{kind === 'show' ? 'Seen all' : 'Seen'}</button>
+              <button class="small" onclick={(e) => add(kind, key, 'watched', e.currentTarget)}>{kind === 'show' ? 'Seen all' : 'Seen'}</button>
             {/if}
           </div>
         </li>
       {/snippet}
 
-      {#if films.length}
+      {#snippet filmResults()}
+        {#if films.length}
         <h3 class="sub">Films</h3>
         <ul>
           {#each films as f (f.qid)}
             {@render hitRow(`wd:${f.qid}`, 'film', f.qid, f.name, f.description, f.poster, f.year)}
           {/each}
         </ul>
-      {/if}
-      {#if shows.length}
+        {/if}
+      {/snippet}
+      {#snippet seriesResults()}
+        {#if shows.length}
         <h3 class="sub">Series</h3>
         <ul>
           {#each shows as s (s.tvmaze)}
             {@render hitRow(`tvm:${s.tvmaze}`, 'show', s.tvmaze, s.name, s.description, s.poster, s.year)}
           {/each}
         </ul>
+        {/if}
+      {/snippet}
+      {#if seriesFirst}
+        {@render seriesResults()}
+        {@render filmResults()}
+      {:else}
+        {@render filmResults()}
+        {@render seriesResults()}
       {/if}
       {#if people.length}
         <h3 class="sub">People</h3>
@@ -186,7 +208,9 @@
 </dialog>
 
 <style>
-  dialog { margin-top: 5vh; }
+  dialog { margin-top: min(5vh, 24px); max-height: calc(100dvh - 48px); scroll-padding-top: 3.25rem; }
+  .search-head { position: sticky; top: 0; z-index: 1; margin: -1.25rem -1.25rem 0; padding: 0.5rem 1.25rem; background: var(--bg); }
+  .search-head h2 { margin: 0; }
   .results { margin-top: 0.75rem; min-height: 4rem; }
   .sub { margin: 1rem 0 0.4rem; font-size: 0.9rem; color: var(--muted); font-family: var(--sans); text-transform: uppercase; letter-spacing: 0.06em; }
   ul { list-style: none; padding: 0; margin: 0; }
@@ -194,7 +218,7 @@
   .info { flex: 1; min-width: 0; }
   .name { font-weight: 600; }
   .acts { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; align-items: center; max-width: 45%; }
-  .follow { margin-top: 0.4rem; display: grid; gap: 0.3rem; }
+  .follow { margin-top: 0.4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
   .credit { margin: 1rem 0 0; }
   .people li { border-bottom: 1px solid var(--line); }
   .people a { display: block; padding: 0.6rem 0; color: var(--text); text-decoration: none; }

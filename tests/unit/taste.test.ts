@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { trailerInstinct, versusCritics, scoreCandidates, scoreBands, scoreRules, scoreText, compare, drawnOutcomes, makerAffinity, castAffinity, contradictions, beforeWatching, pearson } from '../../src/lib/taste';
-import { questionsFor, recapPrompt, reflectPrompt } from '../../src/lib/handoff';
+import { trailerInstinct, versusCritics, scoreCandidates, scoreBands, uncountedChoices, scoreRules, scoreText, compare, drawnOutcomes, makerAffinity, castAffinity, contradictions, beforeWatching, pearson } from '../../src/lib/taste';
+import { questionFor, QUESTIONS, recapPrompt, reflectPrompt } from '../../src/lib/handoff';
 import type { Title } from '../../src/lib/db';
 
 let n = 0;
@@ -46,7 +46,8 @@ describe('insights', () => {
     const t = (o: Partial<Title>) => T({ expectation: 5, rating: 9, ...o });
     const at = (o: Partial<Title>) => beforeWatching(t(o));
     const noon = new Date('2026-02-01T12:00:00').toISOString();
-    expect(at({ expectedAt: noon, firstWatchedAt: '2026-02-01' })).toBe(true); // logged for the same day
+    expect(at({ expectedAt: noon, firstWatchedAt: '2026-02-01', edited: { expectation: noon } })).toBe(true);
+    expect(at({ expectedAt: noon, firstWatchedAt: '2026-02-01' })).toBe(false); // logged for the same day
     expect(at({ expectedAt: noon, firstWatchedAt: '2026-01-31' })).toBe(false); // logged for the day before
     expect(at({ expectedAt: noon, firstWatchedAt: new Date('2026-02-01T11:00:00').toISOString() })).toBe(false); // an hour earlier
     expect(at({ expectedAt: noon, finishedAt: '2026-03-01' })).toBe(true); // recorded by an earlier version
@@ -96,15 +97,15 @@ describe('scores and you', () => {
   it('keeps choices made without the scores apart from choices made with them, and from enjoyment', () => {
     const b = scoreBands(
       [
-        T({ status: 'want', critics: rt(91), choiceScores: rt(40), chosenAt: '2026-01-02', scoresAt: undefined }),
-        T({ status: 'want', critics: rt(91), choiceScores: rt(40), chosenAt: '2026-01-02', scoresAt: '2026-01-03' }), // opened only afterwards
-        T({ status: 'want', choiceScores: rt(90), chosenAt: '2026-01-02', scoresAt: '2026-01-01' }),
+        T({ status: 'want', critics: rt(91), choiceScores: rt(40), choiceScoresKept: true, chosenAt: '2026-01-02', scoresAt: undefined }),
+        T({ status: 'want', critics: rt(91), choiceScores: rt(40), choiceScoresKept: true, chosenAt: '2026-01-02', scoresAt: '2026-01-03' }), // opened only afterwards
+        T({ status: 'want', choiceScores: rt(90), choiceScoresKept: true, chosenAt: '2026-01-02', scoresAt: '2026-01-01' }),
         T({ rating: 8, critics: rt(45) }),
         T({ status: 'want', critics: rt(10) }), // not chosen in Discover: says nothing about instinct
       ],
       [
-        { qid: 'Q91', at: '2026-01-02', name: 'x', critics: rt(30), scoresAt: '2026-01-01' },
-        { qid: 'Q92', at: '2026-01-02', name: 'y', critics: rt(95) },
+        { qid: 'Q91', at: '2026-01-02', name: 'x', choiceScoresKept: true, critics: rt(30), scoresAt: '2026-01-01' },
+        { qid: 'Q92', at: '2026-01-02', name: 'y', choiceScoresKept: true, critics: rt(95) },
         { qid: 'Q93', at: '2026-01-02' }, // from an earlier version: nothing known about it
       ],
     );
@@ -114,9 +115,16 @@ describe('scores and you', () => {
       [[8], { yes: 2, n: 2 }, { yes: 0, n: 1 }],
     ]);
   });
-  it('saves and passes from the previous version count alike', () => {
-    const b = scoreBands([T({ status: 'want', chosenAt: '2026-01-02', critics: rt(90) })], [{ qid: 'Q91', at: '2026-01-02', name: 'x', critics: rt(90) }]);
-    expect(b[0].blind).toEqual({ yes: 1, n: 2 });
+  it('a choice whose scores were not saved with it is left out and said, and confirmed passes stay counted when saves change', () => {
+    const old = [T({ status: 'want', chosenAt: '2026-01-02', critics: rt(90), choiceScores: rt(90) })]; // filled in later by an earlier version
+    const passes = [{ qid: 'Q91', at: '2026-01-02', name: 'x', critics: rt(90) }];
+    expect(scoreBands(old, passes)[0].blind).toEqual({ yes: 0, n: 0 });
+    expect(uncountedChoices(old, passes)).toBe(2);
+    const now = [...old, T({ status: 'want', chosenAt: '2026-01-03', choiceScores: rt(90), choiceScoresKept: true })];
+    const later = [...passes, { qid: 'Q92', at: '2026-01-04', name: 'y', choiceScoresKept: true, critics: rt(85) }];
+    expect(scoreBands(now, later)[0].blind).toEqual({ yes: 1, n: 2 });
+    expect(uncountedChoices(now, later)).toBe(2);
+    expect(scoreBands(old, later)[0].blind).toEqual({ yes: 0, n: 1 });
   });
   it('tests a rule of thumb against the titles with the same scores that do not fit it', () => {
     const s = (source: string, score: number, asOf = '2025-07') => ({ source, score, value: `${score}`, asOf });
@@ -139,8 +147,8 @@ describe('scores and you', () => {
   it('only choices made with the scores open say anything about a rule', () => {
     const scores = [{ source: 'IMDb', score: 60, value: '6/10', asOf: '2025-07' }];
     const r = scoreRules(
-      [T({ status: 'want', choiceScores: scores, chosenAt: '2026-01-02', scoresAt: '2026-01-01' }), T({ status: 'want', choiceScores: scores, chosenAt: '2026-01-02' }), T({ status: 'want', choiceScores: [], critics: scores, chosenAt: '2026-01-02', scoresAt: '2026-01-01' })],
-      [{ qid: 'Q91', at: '2026-01-02', name: 'x', critics: scores, scoresAt: '2026-01-01' }, { qid: 'Q92', at: '2026-01-02', name: 'y', critics: scores }],
+      [T({ status: 'want', choiceScores: scores, choiceScoresKept: true, chosenAt: '2026-01-02', scoresAt: '2026-01-01' }), T({ status: 'want', choiceScores: scores, choiceScoresKept: true, chosenAt: '2026-01-02' }), T({ status: 'want', choiceScores: [], choiceScoresKept: true, critics: scores, chosenAt: '2026-01-02', scoresAt: '2026-01-01' })],
+      [{ qid: 'Q91', at: '2026-01-02', name: 'x', choiceScoresKept: true, critics: scores, scoresAt: '2026-01-01' }, { qid: 'Q92', at: '2026-01-02', name: 'y', critics: scores }],
     );
     expect(r[3].knowing).toEqual({ yes: 1, n: 2 });
   });
@@ -192,8 +200,12 @@ describe('choosing', () => {
 
 describe('handoff', () => {
   it('is deterministic and spoiler-bounded', () => {
-    expect(questionsFor('wd:Q1')).toEqual(questionsFor('wd:Q1'));
-    expect(new Set(questionsFor('wd:Q1')).size).toBe(3);
+    expect(questionFor('wd:Q1')).toBe(questionFor('wd:Q1'));
+    // "Another" never repeats one until every question that fits has come round (it used to, on a series).
+    for (const finished of [true, false]) {
+      const fits = QUESTIONS.filter((x) => x.when !== (finished ? 'mid' : 'end')).length;
+      expect(new Set(Array.from({ length: fits }, (_, i) => questionFor('tvm:7', finished, i))).size).toBe(fits);
+    }
     const p = recapPrompt(T({ name: 'Severance', kind: 'show' }), { id: 1, titleId: 't', season: 2, number: 3, name: 'Who Is Alive?', airdate: '', airtime: '' });
     expect(p).toContain('S02E03');
     expect(p).toMatch(/nothing about anything that happens after/);
@@ -212,7 +224,7 @@ describe('handoff', () => {
     expect(reflectPrompt(show, [], { lastSeen: ep, skipped: 0, unlisted: 0, scheduleVerified: true })).toContain('Spoilers are fine'); // seen to the end
     expect(reflectPrompt({ ...show, showStatus: 'Running' }, [], { lastSeen: ep, skipped: 0, unlisted: 0 })).toContain('only up to and including'); // caught up, not over
     expect(reflectPrompt(T({ name: 'Heat' }))).toContain('Spoilers are fine');
-    for (let i = 0; i < 40; i++) expect(questionsFor(`tvm:${i}`, false).join()).not.toMatch(/ending/);
+    for (let i = 0; i < 40; i++) expect(questionFor('tvm:1', false, i)).not.toMatch(/ending|in a year/);
   });
 });
 
@@ -234,6 +246,8 @@ describe('review prompt', () => {
   it('reads a pasted "Themes:" line', () => {
     expect(parseThemes('Themes: Memory; belonging; the road not taken.')).toEqual(['memory', 'belonging', 'the road not taken']);
     expect(parseThemes('grief, grief')).toEqual(['grief']);
+    // A whole review pasted in: only its closing line holds themes, not every comma in the prose.
+    expect(parseThemes('A quiet film, patient and odd.\nIt stays with you.\n\nThemes: memory; home')).toEqual(['memory', 'home']);
   });
 });
 

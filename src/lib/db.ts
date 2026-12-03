@@ -79,6 +79,8 @@ export interface Title {
   scoresAt?: string;
   /** The scores as they stood when you chose, so later ones cannot rewrite the choice */
   choiceScores?: CriticScore[];
+  /** `choiceScores` were saved with the choice itself. Earlier versions filled them in later, from scores fetched since. */
+  choiceScoresKept?: boolean;
   /** When Parde first knew you had seen any of it: the viewing's date if it has one, else when you said so */
   firstWatchedAt?: string;
   /** That first viewing may be older than Parde knows (marked in bulk, or imported): keenness before it proves nothing */
@@ -92,6 +94,12 @@ export interface Title {
   finishedAt?: string;
   enrichedAt?: string;
   syncedAt?: string;
+}
+
+/** The collection state that a background metadata refresh must never stand in for. */
+export function recordedTitle(t: Title) {
+  return [t.id, t.addedAt, t.updatedAt, t.edited ?? {}, USER_FIELDS.map((field) => t[field]), t.expectedAt,
+    t.chosenAt, t.choiceScores, t.choiceScoresKept, t.firstWatchedAt, t.hindsight, t.scoresAt];
 }
 
 export interface Episode {
@@ -154,6 +162,7 @@ export interface Dismissed {
   name?: string;
   year?: number;
   critics?: CriticScore[];
+  choiceScoresKept?: boolean;
   kind?: Kind;
   tvmaze?: number;
   scoresAt?: string;

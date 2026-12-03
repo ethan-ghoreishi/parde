@@ -1,13 +1,13 @@
 <script lang="ts">
   import { db, getSetting, now, type Episode, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
-  import { progress, code, isAired, isListed, localDay, dayKey, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf, type Resolved } from '../lib/links';
+  import { progress, canConfirmFinish, code, isAired, isListed, localDay, dayKey, byOrder, onCalendar } from '../lib/schedule';
+  import { resolveLinks, openExternal, hostOf, watchText, type Resolved } from '../lib/links';
   import { scoreCandidates, type Candidate, type PickFilter } from '../lib/taste';
-  import { setSeen, editLink, markSource } from '../lib/actions';
+  import { setSeen, setStatus, editLink, markSource } from '../lib/actions';
   import { titleHref } from '../lib/router.svelte';
   import { formatDay, runtime } from '../lib/format';
-  import { ui, toast, undoable, errorText, clock } from '../lib/ui.svelte';
+  import { ui, toast, undoable, errorText, clock, copy } from '../lib/ui.svelte';
   import { openSheet } from '../components/SourceSheet.svelte';
   import Poster from '../components/Poster.svelte';
 
@@ -51,6 +51,23 @@
       .sort((a, b) => Number(a.t.status === 'paused') - Number(b.t.status === 'paused') || b.t.updatedAt.localeCompare(a.t.updatedAt)),
   );
 
+  /** Over, and seen to the last episode listed: only you can say the list is complete. */
+  const atEnd = $derived(
+    data.value.titles
+      .filter((t) => t.kind === 'show' && (t.status === 'watching' || t.status === 'paused') && t.showStatus === 'Ended')
+      .flatMap((t) => {
+        const p = progress(byTitle.get(t.id) ?? [], data.value.seen);
+        return p.lastSeen && canConfirmFinish(t, p) ? [{ t, last: p.lastSeen, skipped: p.skipped }] : [];
+      }),
+  );
+  async function finish(t: Title, last: Episode) {
+    try {
+      undoable(`${t.name} finished`, await setStatus(t, 'watched', last.id));
+    } catch (e) {
+      toast(`Not saved: ${errorText(e)}`, 'error');
+    }
+  }
+
   const today = $derived(dayKey(new Date(clock.now)));
   const weekAhead = $derived(dayKey(new Date(clock.now + 7 * 864e5)));
   const upcoming = $derived(
@@ -87,16 +104,32 @@
 
   /** The source just opened from here, so the next one is a tap away if it did not work. */
   let tried = $state.raw<{ titleId: string; src: Resolved; ep?: Episode } | null>(null);
+  let recovering = $state(false);
   async function watch(t: Title, src: Resolved, ep?: Episode) {
     if (!openExternal(src.url)) return toast('That link is not valid. Edit it under Sources.', 'error');
     tried = { titleId: t.id, src, ep };
     await editLink(src.link.id, { usedAt: now() }).catch((e) => toast(errorText(e), 'error'));
   }
+  /** Nothing else saved: say this one failed, and open the sources, where your other sites and a moved address are offered. */
+  async function findAnother(t: Title) {
+    const prior = tried;
+    if (!prior || recovering) return;
+    recovering = true;
+    try {
+      await markSource(prior.src.link, true, prior.ep?.season, prior.ep?.number);
+      if (tried === prior) tried = null;
+      openSheet(t, prior.ep);
+    } catch (e) {
+      toast(errorText(e), 'error');
+    } finally {
+      recovering = false;
+    }
+  }
   async function tryNext(t: Title, next: Resolved) {
     const prior = tried;
     if (!prior) return;
     await watch(t, next, prior.ep);
-    await markSource(prior.src.link.id, true, prior.ep?.season, prior.ep?.number).catch((e) => toast(errorText(e), 'error'));
+    if (tried !== prior) await markSource(prior.src.link, true, prior.ep?.season, prior.ep?.number).catch((e) => toast(errorText(e), 'error'));
   }
 
   /** The next episode takes the same place on screen: a second tap just after must not mark it too. */
@@ -145,9 +178,8 @@
 {#snippet sources(t: Title, e: Episode | undefined, srcs: Resolved[])}
   {@const src = srcs[0]}
   {#if src}
-    <button class="small primary" onclick={() => watch(t, src, e)}>Watch on {src.link.label || hostOf(src.url)} ↗</button>
-  {/if}
-  {#if src}
+    <button class="small primary wrap" onclick={() => watch(t, src, e)}>{watchText(src)}</button>
+    {#if t.kind === 'film'}<button class="small" onclick={() => copy(src.url)} aria-label="Copy link for {t.name}">Copy link</button>{/if}
     <button class="small" onclick={() => openSheet(t, e)} aria-label="Sources for {t.name}{e ? ` ${code(e)}` : ''}">Sources{srcs.length > 1 ? ` (${srcs.length})` : ''}</button>
   {:else}
     <button class="small" onclick={() => openSheet(t, e)}>{e ? 'Add a source' : 'Where to watch'}</button>
@@ -159,15 +191,28 @@
     <p class="small tried" role="status">
       <span class="muted">{tried.src.link.label || hostOf(tried.src.url)} didn't work?</span>
       {#if next}<button class="small" onclick={() => tryNext(t, next)}>Try {next.link.label || hostOf(next.url)} ↗</button>
-      {:else}<span class="muted">No other source saved: add one under Sources.</span>{/if}
+      {:else}<button class="small" disabled={recovering} onclick={() => findAnother(t)}>Find another way</button>{/if}
     </p>
   {/if}
 {/snippet}
 
-{#if continuing.length}
+{#if continuing.length || atEnd.length}
   <section class="section">
     <h2>Continue watching</h2>
     <ul class="continue">
+      {#each atEnd as { t, last, skipped } (t.id)}
+        <li class="card">
+          <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
+          <div class="info">
+            <a href={titleHref(t.id)} class="name">{t.name}</a>
+            <div class="small">You’ve seen <strong>{code(last)}</strong>, the last episode listed.</div>
+            <div class="row acts">
+              <button class="small primary" onclick={() => finish(t, last)}>{skipped ? 'Mark all seen and finish' : 'We’ve finished it'}</button>
+              <a class="btn small" href={titleHref(t.id)}>Episodes</a>
+            </div>
+          </div>
+        </li>
+      {/each}
       {#each continuing as { t, p, srcs } (t.id)}
         <li class="card">
           <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>

@@ -58,8 +58,16 @@ export function scoreText(c: CriticScore): string {
   }
 }
 
-/** The scores as they stood at the choice; earlier versions saved a title with them and kept no separate copy. */
-const atChoice = (t: Title) => t.choiceScores ?? t.critics;
+/** The scores as they stood at the choice, only where they were saved with it: later ones are not evidence of it. */
+const atChoice = (t: Title) => (t.choiceScoresKept ? t.choiceScores : undefined);
+
+const counted = (d: Dismissed) => !!d.at && d.choiceScoresKept === true;
+
+/** Discover choices left out of the comparisons: their scores at the time are not known for certain. */
+export function uncountedChoices(titles: Title[], dismissed: Dismissed[]) {
+  const wanted = new Set(titles.map((t) => t.qid));
+  return titles.filter((t) => t.chosenAt && !t.choiceScoresKept).length + dismissed.filter((d) => !wanted.has(d.qid) && d.critics?.length && !counted(d)).length;
+}
 
 export const tomatometer = (critics: CriticScore[] | undefined) => critics?.find((c) => c.source === 'Rotten Tomatoes')?.score;
 
@@ -195,7 +203,9 @@ export interface Gap {
 export const beforeWatching = (t: Title) => {
   const seen = [t.firstWatchedAt, t.finishedAt].filter((x) => !!x).sort()[0];
   if (!t.expectedAt || !seen || t.hindsight) return false;
-  return seen.length > 10 ? t.expectedAt < seen : dayKey(new Date(t.expectedAt)) <= seen;
+  if (seen.length > 10) return Date.parse(t.expectedAt) < Date.parse(seen);
+  const expectedDay = dayKey(new Date(t.expectedAt));
+  return expectedDay < seen || (expectedDay === seen && !!t.edited?.expectation);
 };
 
 /** Whether you said it before Parde had shown you its scores: undefined from before that was kept track of. */
@@ -283,7 +293,7 @@ export function scoreBands(titles: Title[], dismissed: Dismissed[]): Band[] {
   }
   // A title you passed over and then added anyway was wanted in the end: counted there, not twice.
   const wanted = new Set(titles.map((t) => t.qid));
-  for (const d of dismissed) if (!wanted.has(d.qid)) choose(tomatometer(d.critics), false, d.at, d.scoresAt);
+  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d)) choose(tomatometer(d.critics), false, d.at, d.scoresAt);
   return bands.map(({ min: _, ...b }) => b);
 }
 
@@ -335,11 +345,14 @@ export function scoreRules(titles: Title[], dismissed: Dismissed[]): ScoreRule[]
   };
   for (const t of titles) choice(atChoice(t), t.year, true, t.chosenAt, t.scoresAt);
   const wanted = new Set(titles.map((t) => t.qid));
-  for (const d of dismissed) if (!wanted.has(d.qid)) choice(d.critics, d.year, false, d.at, d.scoresAt);
+  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d)) choice(d.critics, d.year, false, d.at, d.scoresAt);
   return rules;
 }
 
-/** Whether two groups of your ratings differ by more than chance. Under five in either, there is nothing to say. */
+/**
+ * Whether two groups of your ratings are worth calling different: at least five in each, and a gap of two standard
+ * errors. A filter against reading patterns into noise, not a claim about why.
+ */
 export function compare(a: number[], b: number[]): 'few' | 'higher' | 'lower' | 'unclear' {
   if (a.length < 5 || b.length < 5) return 'few';
   const v = (xs: number[]) => xs.reduce((s, x) => s + (x - mean(xs)) ** 2, 0) / (xs.length - 1) / xs.length;

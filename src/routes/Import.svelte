@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { readImport, scaleOf, ownedOf, likely, resolve, commit, type Item, type Outcome, type Row, type ShowPlan } from '../lib/importer';
+  import { readImport, scaleOf, ownedOf, likely, resolve, rowForMatch, commit, type Item, type Outcome, type Row, type ShowPlan } from '../lib/importer';
   import { setProgress } from '../lib/actions';
   import { code } from '../lib/schedule';
   import { titleHref } from '../lib/router.svelte';
@@ -33,7 +33,7 @@
   const missing = $derived(items.filter((it) => !it.candidates.length && !it.error));
   const unchecked = $derived(items.filter((it) => it.error && !it.candidates.length));
   const owned = $derived(items.filter((it) => it.sure && ownedOf(it)));
-  const seenShows = $derived(items.filter((it) => it.pick >= 0 && it.candidates[it.pick]?.kind === 'show' && !ownedOf(it) && it.row.status === 'watched' && !it.row.upTo));
+  const seenShows = $derived(items.filter((it) => it.pick >= 0 && it.candidates[it.pick]?.kind === 'show' && !ownedOf(it) && rowForMatch(it.row, it.candidates[it.pick]).status === 'watched' && !it.row.upTo));
   // Distinct titles: a diary's rewatches are one title.
   const picked = (it: Item) => {
     const m = it.candidates[it.pick];
@@ -97,7 +97,8 @@
 
   const label = (it: Item, i: number) => {
     const m = it.candidates[i];
-    return `${m.name}${m.year ? ` (${m.year})` : ''} · ${m.kind === 'show' ? 'series' : 'film'}${m.owned ? ' · in your library' : m.note ? ` · ${m.note.slice(0, 40)}` : ''}`;
+    const meaning = m.numbered ? ' · number is part of the title' : it.row.alt && it.row.rating ? ` · rated ${it.row.rating}/10` : '';
+    return `${m.name}${m.year ? ` (${m.year})` : ''} · ${m.kind === 'show' ? 'series' : 'film'}${meaning}${m.owned ? ' · in your library' : m.note ? ` · ${m.note.slice(0, 40)}` : ''}`;
   };
   const showIndex = (it: Item) => items.indexOf(it);
 

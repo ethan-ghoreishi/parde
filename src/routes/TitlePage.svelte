@@ -2,12 +2,12 @@
   import { db, getSetting, type Status, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { update, setStatus, setExpectation, refreshTitle, removeTitle, sawScores, setSeen, seenUpTo, deleteWatch, editLink, type Undo } from '../lib/actions';
-  import { progress, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf } from '../lib/links';
+  import { progress, canConfirmFinish, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
+  import { resolveLinks, openExternal, hostOf, watchText } from '../lib/links';
   import { formatDay, ago, runtime } from '../lib/format';
   import { EXPECTATIONS } from '../lib/taste';
   import { premise } from '../lib/discover';
-  import { questionsFor, reflectPrompt, reviewPrompt, recapPrompt, finishedAll, ASSISTANTS, type ReviewOptions } from '../lib/handoff';
+  import { questionFor, reflectPrompt, reviewPrompt, recapPrompt, finishedAll, ASSISTANTS, type ReviewOptions } from '../lib/handoff';
   import { toast, undoable, errorText, copy } from '../lib/ui.svelte';
   import { go, personHref } from '../lib/router.svelte';
   import { now } from '../lib/db';
@@ -161,6 +161,7 @@
 
   // ----- After watching: a review or a deeper look, written by an assistant of your choice -----
   let mode = $state<'review' | 'reflect'>('review');
+  let turn = $state(0);
   let opts = $state<ReviewOptions>({ length: 'short', spoilers: false });
   const reflectable = $derived(!!t && (t.status === 'watched' || t.status === 'watching' || t.rating !== undefined));
   const prompt = $derived.by(() => {
@@ -208,11 +209,11 @@
             <div class="small muted">{prog.seenCount ? 'Up next' : 'Start with'}</div>
             <div class="next-ep"><strong>{code(next)}</strong> {next.name}</div>
             {#if !isAired(next)}
-              <p class="small muted">{rel.kind === 'stream' ? `Released on ${rel.where}` : rel.kind === 'broadcast' ? `Airs on ${rel.where}` : 'Airs'} {formatDay(localDay(next))}</p>
+              <p class="small muted">{rel.kind === 'stream' ? `Scheduled for ${rel.where}` : rel.kind === 'broadcast' ? `Airs on ${rel.where}` : 'Airs'} {formatDay(localDay(next))}</p>
             {/if}
             <div class="row">
               {#if best}
-                <button class="primary" onclick={openBest}>Watch on {best.link.label || hostOf(best.url)} ↗</button>
+                <button class="primary wrap" onclick={openBest}>{watchText(best)}</button>
                 <button class="ghost small" onclick={() => copy(best.url)} aria-label="Copy the link for {code(next)}">Copy link</button>
               {/if}
               <button onclick={seenNext} disabled={!isAired(next) || settling}>Mark {code(next)} seen</button>
@@ -221,11 +222,20 @@
             <ProgressPicker titleId={t.id} label={prog.seenCount ? 'Seen up to' : 'Seen some already? Up to'} />
           {:else if t.kind === 'show' && epsQ.value.length}
             <p>{!prog.seenCount ? 'No episode has a date yet.' : t.showStatus !== 'Ended' ? 'You’re up to date: no more episodes have a date yet.' : finished || t.status === 'watched' ? 'You’ve finished the series.' : 'You’ve seen the last episode listed.'}</p>
-            {#if t.status !== 'watched'}<button onclick={() => (logOpen = true)}>Log as finished</button>{/if}
+            {#if prog.lastSeen && canConfirmFinish(t, prog)}
+              <!-- Parde cannot prove the list is complete: you can. -->
+              <div class="row">
+                <button class="primary" onclick={() => act('Series finished', () => setStatus(t!, 'watched', prog.lastSeen!.id))}>{prog.skipped ? 'Mark all seen and finish' : 'We’ve finished it'}</button>
+                <button class="ghost small" onclick={() => (logOpen = true)}>Log with a date and rating…</button>
+              </div>
+            {:else if t.status !== 'watched'}<button onclick={() => (logOpen = true)}>Log as finished</button>{/if}
             <ProgressPicker titleId={t.id} />
           {:else if t.kind === 'film'}
             <div class="row">
-              {#if best}<button class="primary" onclick={openBest}>Watch on {best.link.label || hostOf(best.url)} ↗</button>{/if}
+              {#if best}
+                <button class="primary wrap" onclick={openBest}>{watchText(best)}</button>
+                <button class="ghost small" onclick={() => copy(best.url)} aria-label="Copy the link to {best.link.label || hostOf(best.url)}">Copy link</button>
+              {/if}
               <button class:primary={!best} onclick={() => (logOpen = true)}>{t.status === 'watched' ? 'Log a rewatch' : 'We watched it'}</button>
             </div>
           {:else}
@@ -305,9 +315,10 @@
           {#if reflectable}
             <p class="small muted" style="margin-bottom: 0.4rem">What was it about for you? Tap any that fit.</p>
             <Themes title={t} />
-            <ul class="questions small muted">
-              {#each questionsFor(t.id, finished) as q}<li>{q}</li>{/each}
-            </ul>
+            <div class="talk">
+              <p><span class="small muted">{partnerQ.value ? 'For the two of you' : 'Something to think about'}</span><br />{questionFor(t.id, finished, turn)}</p>
+              <button class="small ghost" onclick={() => turn++}>Another</button>
+            </div>
           {/if}
           <label class="sr-only" for="note">Your notes</label>
           <textarea id="note" value={note ?? t.note ?? ''} oninput={(e) => { note = e.currentTarget.value; onNote(); }} onblur={saveNote} placeholder={ahead ? 'Who told you about it, why it caught your eye…' : 'A few words are enough: moments, arguments you had about it, what it made you think…'}></textarea>
@@ -424,7 +435,8 @@
   .next { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .next-ep { font-size: 1.1rem; }
   .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 2rem; }
-  .questions { margin: 0.75rem 0; padding-left: 1.2rem; }
+  .talk { display: flex; gap: 0.5rem; align-items: flex-start; justify-content: space-between; margin: 0.75rem 0; padding: 0.6rem 0.75rem; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 8px; }
+  .talk p { margin: 0; }
   .assist { display: grid; gap: 0.6rem; margin-top: 0.75rem; }
   .assist pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); padding: 0.75rem; border-radius: 8px; max-height: 18rem; overflow: auto; }
   .spoil { margin: 0; gap: 0.35rem; color: var(--text); }
@@ -435,7 +447,7 @@
   .video iframe { width: 100%; height: 100%; border: 0; }
   .links { gap: 1rem; }
   @media (max-width: 860px) {
-    .cols { grid-template-columns: 1fr; gap: 0; }
+    .cols { grid-template-columns: minmax(0, 1fr); gap: 0; }
   }
   /* Phone: poster beside the title, everything else full width, so what to do next is on the first screen. */
   @media (max-width: 560px) {

@@ -3,11 +3,11 @@
   import { db, getSetting, setSetting, type Link } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { buildBackup, saveBackup, shareBackup, parseBackup, restore, undoRestore, undoInfo, type Backup, type Restored } from '../lib/backup';
-  import { moveDomain, persistStorage } from '../lib/actions';
+  import { moveDomain, movedText, persistStorage } from '../lib/actions';
   import { hostOf } from '../lib/links';
-  import { DEFAULT_SITES, validSite, type Site } from '../lib/sites';
+  import { DEFAULT_SITES, newSite, validSite, type Site } from '../lib/sites';
   import { formatDay, ago } from '../lib/format';
-  import { toast, errorText } from '../lib/ui.svelte';
+  import { toast, errorText, undoable } from '../lib/ui.svelte';
   import { forgetShelves } from './Discover.svelte';
 
   const data = live(
@@ -53,14 +53,22 @@
 
   let unreadable = $state<string[]>([]);
   const n = (x: number, one: string, many = `${one}s`) => `${x} ${x === 1 ? one : many}`;
-  function summary(r: Restored): string {
-    if (r.mode === 'replace') return `Replaced: ${n(r.added, 'title')}, ${n(r.marks, 'episode')} seen, ${n(r.links, 'source')}, ${n(r.watches, 'viewing')}.`;
+  function summary(r: Restored, unreadable: number): string {
+    const skipped = unreadable ? ` ${n(unreadable, 'record')} that could not be read ${unreadable === 1 ? 'was' : 'were'} left out.` : '';
+    if (r.mode === 'replace') {
+      const only = r.dropped ? ` ${n(r.dropped, 'title')} that ${r.dropped === 1 ? 'was' : 'were'} only here ${r.dropped === 1 ? 'is' : 'are'} in the undo copy.` : '';
+      return `Replaced: ${n(r.added, 'title')}, ${n(r.marks, 'episode')} seen, ${n(r.links, 'source')}, ${n(r.watches, 'viewing')}.${only}${skipped}`;
+    }
     const parts = [
       r.added && `${n(r.added, 'title')} added`, r.updated && `${n(r.updated, 'title')} updated`, r.marks && `${n(r.marks, 'episode')} marked seen`,
       r.links && `${n(r.links, 'source')} added`, r.linkEdits && `${n(r.linkEdits, 'source')} updated`,
-      r.watches && `${n(r.watches, 'viewing')} added`, r.passes && `${n(r.passes, 'passed title')} added`,
+      r.watches && `${n(r.watches, 'viewing')} added`, r.passes && `${n(r.passes, 'passed title')} added`, r.settings && `${n(r.settings, 'setting')} added`,
     ].filter(Boolean);
-    return `${parts.length ? `Merged: ${parts.join(', ')}.` : 'Nothing new in that file.'}${r.leftOut ? ` ${n(r.leftOut, 'thing')} you removed here since ${r.leftOut === 1 ? 'was' : 'were'} left out.` : ''}`;
+    const left = [
+      r.leftOut && `${n(r.leftOut, 'thing')} you removed here since ${r.leftOut === 1 ? 'was' : 'were'} left out.`,
+      r.misfit && `${n(r.misfit, 'seen mark')} for episodes another series has here ${r.misfit === 1 ? 'was' : 'were'} left out.`,
+    ].filter(Boolean);
+    return `${parts.length ? `Merged: ${parts.join(', ')}.` : 'Nothing new in that file.'}${left.length ? ` ${left.join(' ')}` : ''}${skipped}`;
   }
   let done = $state('');
 
@@ -89,10 +97,11 @@
 
   async function apply(mode: 'merge' | 'replace') {
     if (!pending || restoring) return;
-    if (mode === 'replace' && !confirm(`Replace everything in this browser with ${pending.name}? What is here now is kept aside so you can undo this straight afterwards.`)) return;
+    const file = pending;
+    if (mode === 'replace' && !confirm(`Replace everything in this browser with ${file.name}? What is here now is kept aside so you can undo this straight afterwards.`)) return;
     restoring = true;
     try {
-      done = summary(await restore(pending.backup, mode));
+      done = summary(await restore(file.backup, mode), file.problems.length);
       forgetShelves();
       pending = null;
       toast(mode === 'merge' ? 'Merged' : 'Restored', 'ok', { label: 'Undo', run: () => undo(false) });
@@ -105,16 +114,20 @@
 
   /** Undo (or redo) the last restore. Nothing is lost either way: the other side is kept to switch back to. */
   async function undo(ask = true) {
-    const u = data.value.undo ?? (await undoInfo());
+    if (restoring) return;
+    const u = await undoInfo();
     if (!u) return toast('Nothing to undo');
     const what = u.kind === 'undo' ? 'the restored data' : 'what was here before the restore';
     if (ask && !confirm(`Put back ${what} (from ${ago(u.at)})? Anything changed since then is kept aside too, so you can switch back afterwards.`)) return;
+    restoring = true;
     try {
-      toast((await undoRestore()) ? `Put back ${what}` : 'Nothing to undo');
+      toast((await undoRestore(u)) ? `Put back ${what}` : 'The restore changed. Check the current backup action.');
       forgetShelves();
       done = '';
     } catch (e) {
       toast(`Nothing was changed: ${errorText(e)}`, 'error');
+    } finally {
+      restoring = false;
     }
   }
 
@@ -122,13 +135,20 @@
   let siteName = $state('');
   let siteUrlIn = $state('');
   async function addSite() {
-    const s = { name: siteName.trim(), url: siteUrlIn.trim() };
-    if (!validSite(s)) return toast('Give it a name and a search address containing {q}', 'error');
-    await setSetting('sites', [...data.value.sites, s]);
+    const s = newSite(siteName, siteUrlIn);
+    if (!validSite(s)) return toast('Give it a name and a web address', 'error');
+    await db.transaction('rw', db.settings, async () => {
+      const list = await getSetting('sites', DEFAULT_SITES);
+      await setSetting('sites', [...list, s]);
+    });
     siteName = '';
     siteUrlIn = '';
   }
-  const removeSite = (i: number) => setSetting('sites', data.value.sites.filter((_, j) => j !== i));
+  const removeSite = (site: Site) => db.transaction('rw', db.settings, async () => {
+    const list = await getSetting('sites', DEFAULT_SITES);
+    const i = list.findIndex((s) => s.name === site.name && s.url === site.url);
+    if (i >= 0) await setSetting('sites', list.toSpliced(i, 1));
+  });
 
   // ----- Hosts -----
   const hosts = $derived(
@@ -144,8 +164,8 @@
   let newDomain = $state('');
   async function doMove(from: string) {
     try {
-      const n = await moveDomain(from, newDomain);
-      toast(`Updated ${n} link${n === 1 ? '' : 's'}`);
+      const moved = await moveDomain(from, newDomain);
+      undoable(movedText(moved), moved.undo);
       moving = null;
       newDomain = '';
     } catch (e) {
@@ -168,7 +188,7 @@
   </p>
   <div class="row">
     <button class="primary" onclick={exportNow}>Save a backup</button>
-    <label class="btn file">Restore from file…<input type="file" accept="application/json,.json" onchange={pick} /></label>
+    <label class="btn file">Restore from file…<input type="file" accept="application/json,.json" onchange={pick} disabled={restoring} /></label>
   </div>
   {#if importError}<p class="small" style="color: var(--danger)" role="alert">{importError}</p>{/if}
   {#if pending}
@@ -176,8 +196,8 @@
       <p class="small"><strong>{pending.name}</strong>{pending.backup.exportedAt ? `, made ${formatDay(pending.backup.exportedAt.slice(0, 10))}` : ''}: {pending.counts.titles} titles, {pending.counts.links} sources, {pending.counts.seen} episodes seen, {pending.counts.watches} viewings.</p>
       <div class="row">
         <button class="primary" disabled={restoring} onclick={() => apply('merge')}>Merge into this browser</button>
-        {#if !pending.problems.length}<button class="danger" onclick={() => apply('replace')}>Replace everything</button>{/if}
-        <button class="ghost" onclick={() => (pending = null)}>Cancel</button>
+        {#if !pending.problems.length}<button class="danger" disabled={restoring} onclick={() => apply('replace')}>Replace everything</button>{/if}
+        <button class="ghost" disabled={restoring} onclick={() => (pending = null)}>Cancel</button>
       </div>
       {#if pending.problems.length}
         <div class="small" role="alert">
@@ -186,7 +206,7 @@
           {#if pending.problems.length > 5}<p>…and {pending.problems.length - 5} more.</p>{/if}
         </div>
       {/if}
-      <p class="small muted">Merge adds what is missing and keeps the newest edit of each thing. What you removed here stays removed, unless the file has a later change to it. Either way can be undone.</p>
+      <p class="small muted">Merge adds what is missing and keeps the newest edit of each thing; your settings here are kept. What you removed here stays removed, unless the file has a later change to it. Either way can be undone, and several restores in a row, with nothing changed in between, are undone together.</p>
     </div>
   {/if}
   {#if done}<p class="small" role="status">{done}</p>{/if}
@@ -218,15 +238,16 @@
 
 <section class="section card stack">
   <h2>Sites to search when a link breaks</h2>
-  <p class="small muted">Shown as “Find on …” under every source list. Use <code>{'{q}'}</code> where the title goes, and <code>{'{ss}'}</code>/<code>{'{ee}'}</code> if it can search for an episode.</p>
+  <p class="small muted">Your backups for when the usual site is down, shown as “Find on …” under every source list. Easiest: search the site for <strong>parde</strong> and paste the results page’s address; Parde puts each title where “parde” was. A plain home page works too: Parde copies the title for you to paste into its search.</p>
+  <p class="small muted">Parde can’t check whether a site is up: browsers don’t let one site test another, and a page that loads may still not play. You’ll know when you open it; “Doesn’t work” remembers.</p>
   <ul class="list">
-    {#each data.value.sites as s, i}
-      <li class="spread"><span><strong>{s.name}</strong> <span class="small muted break">{s.url}</span></span><button class="small ghost danger" onclick={() => removeSite(i)} aria-label="Remove {s.name}">Remove</button></li>
+    {#each data.value.sites as s}
+      <li class="spread"><span><strong>{s.name}</strong> <span class="small muted break">{s.url}</span></span><button class="small ghost danger" onclick={() => removeSite(s)} aria-label="Remove {s.name}">Remove</button></li>
     {/each}
   </ul>
   <form class="row" onsubmit={(e) => { e.preventDefault(); addSite(); }}>
     <input type="text" bind:value={siteName} placeholder="Name" aria-label="Site name" style="flex: 1 1 120px; width: auto" />
-    <input type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={siteUrlIn} placeholder={'https://example.org/search?q={q}'} aria-label="Search address" style="flex: 3 1 240px; width: auto" />
+    <input type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={siteUrlIn} placeholder="https://example.org/search?q=parde" aria-label="Search or home page address" style="flex: 3 1 240px; width: auto" />
     <button type="submit">Add site</button>
   </form>
 </section>
@@ -236,7 +257,7 @@
   {#if !hosts.length}
     <p class="small muted">Links you save on films and episodes are grouped here by site.</p>
   {:else}
-    <p class="small muted">When a site moves to a new address, update every saved link at once.</p>
+    <p class="small muted">When a site moves to a new address, point every saved link there at once (same page paths; you can undo it).</p>
     <ul class="list">
       {#each hosts as [h, n] (h)}
         <li>

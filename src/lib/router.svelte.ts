@@ -9,12 +9,26 @@ function parse() {
 
 export const route = $state(parse());
 
+/** A history entry's own memory (scroll position, tab): kept together, each change keeps the rest. */
+const remember = (o: { y?: number; tab?: string }) => history.replaceState({ ...(history.state as object | null), ...o }, '');
+
+/**
+ * The tab a page belongs to. A title, a person or the import belong to the tab you came from, remembered by each
+ * history entry so Back and a reload keep it; opened fresh from a link, a title belongs to the Library and a
+ * person to Discover.
+ */
+const TABS = ['/', '/calendar', '/library', '/discover', '/settings'];
+const ownTab = (path: string) => (path === '/taste' ? '/discover' : TABS.includes(path) ? path : undefined);
+const freshTab = (path: string) => (path === '/p' ? '/discover' : path === '/import' ? '/settings' : '/library');
+export const section = $state({ tab: ownTab(route.path) ?? (history.state as { tab?: string } | null)?.tab ?? freshTab(route.path) });
+remember({ tab: section.tab });
+
 // Each history entry remembers how far down it was, so Back returns to the same place in a long library.
 history.scrollRestoration = 'manual';
 let saving: ReturnType<typeof setTimeout> | undefined;
 addEventListener('scroll', () => {
   clearTimeout(saving);
-  saving = setTimeout(() => history.replaceState({ y: scrollY }, ''), 200);
+  saving = setTimeout(() => remember({ y: scrollY }), 200);
 }, { passive: true });
 
 let letGo = () => {};
@@ -44,6 +58,8 @@ addEventListener('hashchange', () => {
   clearTimeout(saving);
   const moved = parse().path !== route.path;
   Object.assign(route, parse());
+  section.tab = ownTab(route.path) ?? (history.state as { tab?: string } | null)?.tab ?? section.tab;
+  remember({ tab: section.tab });
   // Once the new page has replaced the old one, whose height says nothing about it.
   const y = (history.state as { y?: number } | null)?.y ?? 0;
   tick().then(() => scrollBack(y));

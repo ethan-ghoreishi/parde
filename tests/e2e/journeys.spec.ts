@@ -248,7 +248,8 @@ test('follow a series: pattern source, resume from Tonight, broken-link fallback
   const [second] = await Promise.all([page.waitForEvent('popup'), card.getByRole('button', { name: 'Try site-b.org ↗' }).click()]);
   await expect.poll(() => second.url()).toContain('site-b.org/severance');
   await second.close();
-  await expect(card.getByRole('button', { name: /Watch on site-b\.org/ })).toBeVisible();
+  // A plain link for the whole series says it opens the series' page, not the episode.
+  await expect(card.getByRole('button', { name: /Series page on site-b\.org/ })).toBeVisible();
 
   // Moving to the next episode leaves the reusable source available there.
   await card.getByRole('button', { name: 'Severance S01E02 seen', exact: true }).click();
@@ -441,6 +442,11 @@ test('a new visit carries on from the shelf you had reached, and Second look sti
   await page.goto('./#/discover?from=revisit');
   await expect(tiles).toHaveCount(1);
   expect(await ids()).toEqual([first[0]]);
+  // A second look reconsiders: the pass is not shown as a decision still standing, and the way back is one tap.
+  await expect(tiles.first()).not.toContainText('Not for you');
+  await page.getByRole('link', { name: /^← Back to / }).click();
+  await expect(page).not.toHaveURL(/revisit/);
+  await expect(tiles).toHaveCount(12);
 });
 
 test('titles the previous version had shown and you ignored do not come back first', async ({ page }) => {
@@ -525,6 +531,74 @@ test('Undo on a shelf is only for what was added there: not for the same title a
   await page.goto('./#/discover?from=title:Q42&name=Collateral');
   await expect(page.locator('.tile', { hasText: 'Thief' })).toBeVisible();
   await expect(page.locator('.tile', { hasText: 'Manhunter' })).toBeHidden(); // it is in the library now: not offered, not undoable
+});
+
+test('Undo on a shelf ends once the title holds something you did elsewhere', async ({ page }) => {
+  const panel = page.locator('.panel');
+  const heat = page.locator('.tile', { hasText: 'Heat' });
+  await page.goto('./#/discover?from=title:Q42&name=Collateral');
+  await heat.click();
+  await panel.getByRole('button', { name: 'Seen it, no rating' }).click();
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await panel.getByRole('link', { name: 'Open' }).click();
+  await page.getByRole('button', { name: '+ Add source' }).click();
+  await page.getByLabel('Link', { exact: true }).fill('https://example.org/heat');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.goBack();
+  await expect(heat).toContainText('Seen');
+  if (!(await panel.isVisible())) await heat.click();
+  await expect(panel).toContainText('Seen.');
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeHidden(); // the source stays
+  await panel.getByRole('button', { name: '8', exact: true }).click();
+  await expect(panel).toContainText('Seen: 8/10.');
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeHidden();
+});
+
+test('Tonight recovers the exact episode, copies its search text, and saves a replacement', async ({ page, browserName }) => {
+  await page.context().route(/site-[ab]\.org/, (r) => r.fulfill({ body: '<title>test source</title>', contentType: 'text/html' }));
+  if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  else await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: () => Promise.reject(new DOMException('Blocked', 'NotAllowedError')) });
+    document.execCommand = () => false;
+  });
+  await page.goto('./#/settings');
+  await page.getByRole('textbox', { name: 'Site name' }).fill('Backup');
+  await page.getByRole('textbox', { name: 'Search or home page address' }).fill('site-b.org');
+  await page.getByRole('button', { name: 'Add site' }).click();
+  await expect(page.getByText('https://site-b.org')).toBeVisible();
+  await search(page, 'severance');
+  const hit = page.locator('li.hit', { hasText: 'Severance' });
+  await hit.getByRole('button', { name: 'Watching' }).click();
+  await hit.getByLabel('Where are you up to?').selectOption({ label: 'S01E01 · Good News About Hell' });
+  await page.keyboard.press('Escape');
+  await page.goto('./#/');
+  const card = page.locator('.continue li').filter({ hasText: 'Severance' });
+  await card.getByRole('button', { name: 'Add a source' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Severance S01E02' });
+  const saveSource = async (url: string) => {
+    await sheet.getByRole('textbox', { name: 'Link', exact: true }).fill(url);
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(sheet.getByRole('textbox', { name: 'Link', exact: true })).toBeHidden();
+  };
+  await sheet.getByRole('button', { name: '+ Add source' }).click();
+  await saveSource('https://site-a.org/watch');
+  await sheet.getByRole('button', { name: 'Close' }).first().click();
+  const [original] = await Promise.all([page.waitForEvent('popup'), card.getByRole('button', { name: /Watch on site-a.org/ }).click()]);
+  await original.close();
+  await card.getByRole('button', { name: 'Find another way' }).click();
+  const rescue = sheet.getByRole('group', { name: 'Find another way to watch' });
+  await expect(rescue).toContainText('site-a.org isn’t working for this episode');
+  const [backup] = await Promise.all([page.waitForEvent('popup'), rescue.getByRole('link', { name: /Open Backup/ }).click()]);
+  await expect.poll(() => backup.url()).toBe('https://site-b.org/');
+  await backup.close();
+  if (browserName === 'chromium') await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Severance S01E02');
+  else await expect(sheet.getByRole('textbox', { name: /Copy this into/ })).toHaveValue('Severance S01E02');
+  await saveSource('https://site-b.org/replacement');
+  await sheet.getByRole('button', { name: 'Close' }).first().click();
+  await expect(card.getByRole('button', { name: /Watch on site-b.org/ })).toBeVisible();
+  await card.getByRole('button', { name: 'Severance S01E02 seen' }).click();
+  await expect(card).toContainText('S01E03');
+  await expect(card.getByRole('button', { name: 'Add a source' })).toBeVisible();
 });
 
 test('a save that outlives its page does not bring the old shelf back', async ({ page }) => {
@@ -702,4 +776,112 @@ test.describe('offline', () => {
     await expect(page.getByRole('heading', { name: 'Your taste' })).toBeVisible();
     await context.setOffline(false);
   });
+});
+
+test('the tab you opened a title from stays lit, also after Back', async ({ page }) => {
+  await search(page, 'severance');
+  const hit = page.locator('li.hit', { hasText: 'Severance' });
+  await hit.getByRole('button', { name: 'Watching' }).click();
+  await expect(hit.getByText('Where are you up to?')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const tab = (name: string) => page.getByRole('navigation').first().getByRole('link', { name, exact: true });
+  const lit = async (name: string, how: string) => {
+    for (const other of ['Tonight', 'Calendar', 'Library', 'Discover']) {
+      if (other === name) await expect(tab(other)).toHaveAttribute('aria-current', how);
+      else await expect(tab(other)).not.toHaveAttribute('aria-current');
+    }
+  };
+  await lit('Tonight', 'page');
+  await page.locator('.continue li a.name', { hasText: 'Severance' }).click();
+  await expect(page.getByRole('heading', { name: 'Severance', level: 1 })).toBeVisible();
+  await lit('Tonight', 'true');
+  await tab('Library').click();
+  await page.locator('.tile', { hasText: 'Severance' }).click();
+  await expect(page.getByRole('heading', { name: 'Severance', level: 1 })).toBeVisible();
+  await lit('Library', 'true');
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Severance', level: 1 })).toBeVisible();
+  await lit('Tonight', 'true');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Severance', level: 1 })).toBeVisible();
+  await lit('Tonight', 'true');
+  await page.goto('./#/settings');
+  await expect(page.getByRole('link', { name: 'Settings and backup' })).toHaveAttribute('aria-current', 'page');
+});
+
+test('on a narrow phone, a long episode name never pushes Where are you up to? off the screen', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  const long = { ...sev, _embedded: { ...sev._embedded, episodes: sev._embedded.episodes.map((e: { name: string }, i: number) => (i === 0 ? { ...e, name: 'An Extraordinarily Long Episode Title That Keeps Going Well Past Any Phone' } : e)) } };
+  await page.route(/api\.tvmaze\.com\/(lookup\/)?shows/, (r) => r.fulfill({ json: long }));
+  await page.route(/api\.tvmaze\.com\/search\/shows/, (r) => r.fulfill({ json: [{ show: long }] }));
+  await search(page, 'severance');
+  const hit = page.locator('li.hit', { hasText: 'Severance' });
+  await hit.getByRole('button', { name: 'Watching' }).click();
+  const picker = hit.getByLabel('Where are you up to?');
+  await expect(picker).toBeVisible();
+  const fits = await page.evaluate(() => {
+    const d = document.querySelector('dialog[open]')!;
+    const sel = d.querySelector('.follow select')!.getBoundingClientRect();
+    return { overflow: d.scrollWidth - d.clientWidth, right: Math.round(sel.right - d.getBoundingClientRect().right) };
+  });
+  expect(fits.overflow).toBeLessThanOrEqual(0);
+  expect(fits.right).toBeLessThanOrEqual(0);
+});
+
+test('a theme that cannot be saved keeps the words you typed', async ({ page }) => {
+  await search(page, 'dune');
+  await page.locator('li.hit', { hasText: 'Dune: Part Two' }).getByRole('button', { name: 'Seen' }).click();
+  await page.locator('li.hit').getByRole('button', { name: 'Open' }).click();
+  const own = page.getByRole('textbox', { name: /Your own theme/ });
+  await expect(own).toHaveAttribute('placeholder', 'Add your own…');
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.put = function () {
+      throw new DOMException('no room', 'QuotaExceededError');
+    };
+  });
+  await own.fill('the desert as a character');
+  await page.getByRole('group', { name: 'Themes' }).getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.locator('.toast').first()).toContainText('Not saved');
+  await expect(own).toHaveValue('the desert as a character');
+});
+
+test('when a site stops working: your other sites, a page you paste, or a moved address you can undo', async ({ page }) => {
+  await page.context().route(/backup\.example/, (r) => r.fulfill({ body: '<title>backup</title>', contentType: 'text/html' }));
+  await page.goto('./#/settings');
+  await page.getByRole('textbox', { name: 'Site name' }).fill('Backup');
+  await page.getByRole('textbox', { name: 'Search or home page address' }).fill('backup.example');
+  await page.getByRole('button', { name: 'Add site' }).click();
+  await expect(page.getByText('https://backup.example')).toBeVisible();
+
+  await search(page, 'dune');
+  await page.locator('li.hit', { hasText: 'Dune: Part Two' }).getByRole('button', { name: 'Seen' }).click();
+  await page.locator('li.hit').getByRole('button', { name: 'Open' }).click();
+  const where = page.getByRole('region', { name: 'Where to watch' });
+  await where.getByRole('button', { name: '+ Add source' }).click();
+  await where.getByRole('textbox', { name: 'Link' }).fill('https://site-a.org/films/dune-part-two');
+  await where.getByRole('button', { name: 'Save' }).click();
+  await where.getByRole('button', { name: 'site-a.org does not work' }).click();
+
+  const rescue = where.getByRole('group', { name: 'Find another way to watch' });
+  await expect(rescue).toContainText('site-a.org isn’t working');
+  // A home page cannot be searched from here: it opens, and the form is ready for the page you find.
+  const [popup] = await Promise.all([page.waitForEvent('popup'), rescue.getByRole('link', { name: 'Open Backup ↗' }).click()]);
+  await popup.close();
+  await expect(where.getByRole('textbox', { name: 'Link' })).toBeVisible();
+  await where.getByRole('button', { name: 'Cancel' }).click();
+
+  // The site moved: one answer points the saved link there, and Undo puts it back as it was.
+  await rescue.getByRole('button', { name: 'site-a.org moved to a new address?' }).click();
+  await rescue.getByRole('textbox', { name: /New address/ }).fill('https://site-b.org/');
+  await rescue.getByRole('button', { name: 'Move my links' }).click();
+  await expect(page.locator('.toast').first()).toContainText('1 saved link now points to site-b.org');
+  await expect(rescue).toBeHidden();
+  await expect(where.getByRole('button', { name: 'site-b.org', exact: true })).toBeEnabled();
+  const [moved] = await Promise.all([page.waitForEvent('popup'), where.getByRole('button', { name: 'site-b.org', exact: true }).click()]);
+  await expect.poll(() => moved.url()).toContain('site-b.org/films/dune-part-two');
+  await moved.close();
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+  await expect(where.getByRole('button', { name: '1 broken link' })).toBeVisible();
+  await expect(where.getByRole('group', { name: 'Find another way to watch' })).toContainText('site-a.org isn’t working');
 });

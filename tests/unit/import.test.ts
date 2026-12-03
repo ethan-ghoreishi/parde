@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseCsv, parseImport, readImport, parseLine, choose, likely, patchFor, mergeRows, resolve, scaleOf, commit, type Item, type Row } from '../../src/lib/importer';
+import { parseCsv, parseImport, readImport, parseLine, choose, likely, patchFor, mergeRows, resolve, rowForMatch, scaleOf, commit, type Item, type Row } from '../../src/lib/importer';
 import { db, type Episode, type Title } from '../../src/lib/db';
 import { setProgress } from '../../src/lib/actions';
 
@@ -53,13 +53,14 @@ describe('import parsing', () => {
     expect(scaleOf(parseImport(csv)).ambiguous).toBe(false);
   });
   it('bare-number ratings: any above 5 means out of 10; all 5 or under is asked, and nothing is assumed until you say', () => {
-    expect(parseImport('Heat 9\nUp 4').map((r) => r.rating)).toEqual([9, 4]);
+    expect(parseImport('Heat - 9\nUp 4').map((r) => r.rating)).toEqual([9, 4]);
+    expect(parseImport('Star Wars 9\nUp 4', 'want', 5).map((r) => r.rating)).toEqual([9, 8]);
     const low = 'Heat 4.5\nUp 3';
     expect(scaleOf(parseImport(low))).toEqual({ outOf: 5, ambiguous: true });
     expect(parseImport(low).map((r) => [r.rating, r.status])).toEqual([[undefined, 'watched'], [undefined, 'watched']]);
     expect(parseImport(low, 'watched', 5).map((r) => r.rating)).toEqual([9, 6]);
     expect(parseImport(low, 'watched', 10).map((r) => r.rating)).toEqual([5, 3]);
-    expect(parseImport('Heat 4\nDune 8', 'watched', 5).map((r) => r.rating)).toEqual([4, 8]); // an earlier choice cannot override a list that is clearly out of 10
+    expect(parseImport('Heat 4\nDune - 8', 'watched', 5).map((r) => r.rating)).toEqual([4, 8]); // a separated high rating confirms the scale
     expect(parseImport('Heat 4/5\nUp 4/10').map((r) => r.rating)).toEqual([8, 4]); // written scales are never guessed
     expect(scaleOf(parseImport('Heat 4/5\nUp 4/10')).ambiguous).toBe(false);
     const generic = 'Title,Year,Rating\nHeat,1995,4\nUp,2009,3.5\n';
@@ -119,7 +120,7 @@ describe('import matching', () => {
     const t = { rating: 7 } as Title;
     expect(patchFor({ line: 1, raw: '', name: 'x', rating: 9, status: 'watched' }, t)).toEqual({});
     expect(patchFor({ line: 1, raw: '', name: 'x', rating: 9, status: 'watched' }, {} as Title)).toEqual({ rating: 9 });
-    expect(patchFor({ line: 1, raw: '', name: 'x', rating: 9, status: 'watched', date: '2024-01-01' })).toEqual({ rating: 9, status: 'watched' });
+    expect(patchFor({ line: 1, raw: '', name: 'x', rating: 9, status: 'watched', date: '2024-01-01' })).toMatchObject({ rating: 9, status: 'watched', hindsight: true });
   });
 });
 
@@ -276,5 +277,41 @@ describe('import: what could not be checked is not "not found"', () => {
     let last = 0;
     await resolve([row({ imdb: 'tt3' }), row({ imdb: 'tt9' }), row({})], (done) => (last = done));
     expect(last).toBe(3);
+  });
+});
+
+describe('import: a number after a title', () => {
+  const b = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([x, value]) => [x, { value }]));
+  const Q = 'http://www.wikidata.org/entity/';
+  const labels = (rows: Record<string, string>[]) =>
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(JSON.stringify(new URL(u).hostname === 'query.wikidata.org' ? { results: { bindings: rows.map(b) } } : { query: { pages: [] }, search: [] }))));
+  const film = (name: string, q: string, y: string) => ({ name, item: `${Q}${q}`, type: `${Q}Q11424`, links: '40', y });
+  beforeEach(() => Promise.all(db.tables.map((t) => t.clear())).then(() => undefined));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('"Season 2" makes it a series, not a rating of 2', () => {
+    expect(parseLine('Fargo Season 2', 1, 'watched')).toMatchObject({ name: 'Fargo', kind: 'show' });
+    expect(parseLine('Fargo Season 2', 1, 'watched')).not.toHaveProperty('rating');
+  });
+  it('is the title when a film is called that, and asks when the name without it is a film too', async () => {
+    labels([film('Toy Story 4', 'Q4', '2019'), film('Toy Story', 'Q1', '1995')]);
+    const [it] = await resolve(parseImport('Toy Story 4\nHeat - 9', 'want'), () => {});
+    expect(it).toMatchObject({ sure: false, pick: -1 });
+    expect(it.candidates.map((m) => m.qid)).toEqual(['Q4', 'Q1']);
+    expect(likely(it)).toBe(false);
+    expect(rowForMatch(it.row, it.candidates[0])).toMatchObject({ name: 'Toy Story 4', rating: undefined, status: 'want' });
+    expect(rowForMatch(it.row, it.candidates[1])).toMatchObject({ name: 'Toy Story', rating: 4, status: 'watched' });
+  });
+  it('is a rating when nothing is called that', async () => {
+    labels([film('Inception', 'Q2', '2010')]);
+    const [it] = await resolve(parseImport('Inception 9'), () => {});
+    expect(it.row).toMatchObject({ name: 'Inception', rating: 9 });
+    expect(it).toMatchObject({ sure: true, candidates: [{ qid: 'Q2' }] });
+  });
+  it('a diary keeps the first viewing as the first, and the latest as the finish', () => {
+    const rows = [{ line: 1, raw: 'x', name: 'Heat', status: 'watched' as const, watchedOn: '2026-03-01' }, { line: 2, raw: 'x', name: 'Heat', status: 'watched' as const, watchedOn: '2024-01-01' }];
+    expect(mergeRows(rows)).toMatchObject({ watchedOn: '2026-03-01', firstOn: '2024-01-01' });
+    expect(patchFor(mergeRows(rows))).toMatchObject({ firstWatchedAt: '2024-01-01', finishedAt: '2026-03-01' });
+    expect(patchFor(mergeRows(rows), { kind: 'film', status: 'want', addedAt: 'x', edited: {} } as unknown as Title)).toMatchObject({ firstWatchedAt: '2024-01-01', finishedAt: '2026-03-01' });
   });
 });

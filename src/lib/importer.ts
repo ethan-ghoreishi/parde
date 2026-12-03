@@ -2,7 +2,7 @@ import { db, now, type Episode, type Kind, type Title } from './db';
 import { FILM_TYPES, SHOW_TYPES, lit, rankHits, searchFilms, sparql as query, splitYear } from './api/wiki';
 import { searchShows, showForImdb, findShow } from './api/tvmaze';
 import { addFilms, storeShow, update, setProgress } from './actions';
-import { byOrder, code, isAired, progress as whereIn } from './schedule';
+import { byOrder, canMark, code, dayKey, progress as whereIn } from './schedule';
 import { errorText } from './ui.svelte';
 
 /** One line of someone's history, before it is matched to a title. */
@@ -21,8 +21,14 @@ export interface Row {
   unread?: string;
   /** YYYY-MM-DD: when the line was recorded (rated, logged). Only for telling which of two lines is newer. */
   date?: string;
-  /** YYYY-MM-DD: when it was actually watched */
+  /** YYYY-MM-DD: when it was actually watched (the latest viewing, when a diary lists several) */
   watchedOn?: string;
+  /** YYYY-MM-DD: the first of several viewings */
+  firstOn?: string;
+  /** "Toy Story 4": the name with its trailing number, which may be part of the title rather than a rating */
+  alt?: string;
+  /** The requested list status, before an ambiguous number was interpreted as a rating. */
+  numberedStatus?: Row['status'];
   status: 'watched' | 'want';
   /** "Severance S02E03": seen up to here */
   upTo?: { season: number; episode: number };
@@ -123,6 +129,9 @@ export function parseLine(text: string, line: number, status: Row['status']): Ro
   if (ep) (row.upTo = { season: Number(ep[1]), episode: Number(ep[2]) }), (row.kind = 'show'), (s = s.replace(ep[0], ' '));
   if (/[([]\s*(series|tv|show|tv series)\s*[)\]]/i.test(s)) (row.kind = 'show'), (s = s.replace(/[([]\s*(series|tv|show|tv series)\s*[)\]]/i, ' '));
   if (/[([]\s*film\s*[)\]]/i.test(s)) (row.kind = 'film'), (s = s.replace(/[([]\s*film\s*[)\]]/i, ' '));
+  // "Fargo Season 2": a series, and the number is not a rating
+  const season = s.match(/[\s,(–-]+(?:season|series)\s*\d{1,2}\)?(?=[\s,;|:–-]|$)/i);
+  if (season) (row.kind = 'show'), (s = s.replace(season[0], ' '));
   const stars = s.match(/(★+)(½)?/);
   if (stars) (row.rating = within(stars[1].length * 2 + (stars[2] ? 1 : 0))), (s = s.replace(stars[0], ' '));
   // "8/10", "4.5/5", or a bare number whose scale the whole list decides (see parseImport)
@@ -131,7 +140,13 @@ export function parseLine(text: string, line: number, status: Row['status']): Ro
     const n = Number(score[1]);
     row.rating = within(score[2] === '5' ? n * 2 : n);
     if (!score[2]) row.bare = n;
-    s = s.slice(0, score.index);
+    const before = s.slice(0, score.index);
+    // Only a space between: "Toy Story 4" may be the title. The lookup decides (see resolve).
+    if (!score[2] && /^\s+\d/.test(score[0]) && !/[)\]]\s*$|\b(18|19|20)\d{2}\s*$/.test(before)) {
+      row.alt = s.trim().replace(/^[\s"'“]+|[\s"'”,;|:–-]+$/g, '');
+      row.numberedStatus = row.upTo ? 'watched' : status;
+    }
+    s = before;
   }
   const y = splitYear(s.replace(/[\s,;|:–-]+$/, ''));
   row.year = y.year;
@@ -158,18 +173,17 @@ export function readImport(text: string, status: Row['status'] = 'watched', outO
   let read: Read | null = null;
   if (first.includes(',') && /(^|,)"?(name|title|const|tconst|letterboxd uri)"?(,|$)/i.test(first)) read = fromCsv(parseCsv(clean), status);
   read ??= { rows: clean.split(/\r?\n/).flatMap((l, i) => parseLine(l, i + 1, status) ?? []), skipped: 0 };
-  // Your choice applies only while the list leaves it open: a later "Dune 8" settles it as out of 10.
+  // A high rating with an explicit separator settles the scale. A possible sequel number does not.
   const found = scaleOf(read.rows);
   const scale = found.ambiguous ? outOf : found.outOf;
-  for (const r of read.rows) if (r.bare !== undefined) r.rating = scale && within(scale === 5 ? r.bare * 2 : r.bare);
+  for (const r of read.rows) if (r.bare !== undefined) r.rating = r.bare > 5 ? within(r.bare) : scale && within(scale === 5 ? r.bare * 2 : r.bare);
   return read;
 }
 export const parseImport = (text: string, status: Row['status'] = 'watched', outOf?: 5 | 10) => readImport(text, status, outOf).rows;
 
 /** Whether the bare-number ratings in a list are out of 5 or 10, and whether that is a guess. */
 export function scaleOf(rows: Row[]): { outOf: 5 | 10; ambiguous: boolean } {
-  const bare = rows.flatMap((r) => (r.bare !== undefined ? [r.bare] : []));
-  if (!bare.length || bare.some((n) => n > 5)) return { outOf: 10, ambiguous: false };
+  if (!rows.some((r) => r.bare !== undefined && r.bare <= 5) || rows.some((r) => (r.bare ?? 0) > 5 && !r.alt)) return { outOf: 10, ambiguous: false };
   return { outOf: 5, ambiguous: true };
 }
 
@@ -185,6 +199,8 @@ export interface Match {
   note?: string;
   /** Already in the library: the existing title id */
   owned?: string;
+  /** The final number belongs to this match's title. */
+  numbered?: boolean;
 }
 
 export interface Item {
@@ -197,6 +213,12 @@ export interface Item {
   /** A service did not answer: "not checked" is not "not found" */
   error?: string;
 }
+
+function numberedRow(row: Row): Row {
+  return { ...row, name: row.alt!, status: row.numberedStatus ?? row.status, rating: undefined, bare: undefined, alt: undefined };
+}
+
+export const rowForMatch = (row: Row, match?: Match) => match?.numbered ? numberedRow(row) : row;
 
 /** The title already in the library that a match refers to, if any. */
 export function ownedId(m: Pick<Match, 'kind' | 'qid' | 'tvmaze'>, library: Title[]): string | undefined {
@@ -338,15 +360,38 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
       it.error = errorText(e);
     }
     if (it.candidates.length === 1 && agrees && found.length <= 1) Object.assign(it, { pick: 0, sure: true });
+    for (const m of it.candidates) if (it.row.alt && k(m.name) === k(it.row.alt)) m.numbered = true;
     if (!it.candidates.length && !it.error && unchecked) it.error = 'Its IMDb id could not be checked.';
     if (it.candidates.length || it.error) tick();
   }
   const byId = new Set(imdbRows.filter((it) => it.candidates.length));
 
   const named = items.filter((it) => !it.candidates.length && !it.error && it.row.name);
-  const labels = named.length ? await byLabel([...new Set(named.map((it) => it.row.name))]).catch(() => undefined) : undefined;
+  const labels = named.length ? await byLabel([...new Set(named.flatMap((it) => [it.row.name, ...(it.row.alt ? [it.row.alt] : [])]))]).catch(() => undefined) : undefined;
   for (const it of named) {
     const c = labels?.get(it.row.name);
+    const numbered = it.row.alt ? labels?.get(it.row.alt) : undefined;
+    if (it.row.alt && (numbered?.length || !labels)) {
+      const full = numberedRow(it.row);
+      try {
+        const exact = async (row: Row, matches: Match[] | undefined) =>
+          matches ?? (await bySearch(row)).found.filter((m) => k(m.name) === k(row.name));
+        const [fullMatches, baseMatches] = await Promise.allSettled([exact(full, numbered), exact(it.row, c)]);
+        const withNumber = choose(full, fullMatches.status === 'fulfilled' ? fullMatches.value : []);
+        const withRating = choose(it.row, baseMatches.status === 'fulfilled' ? baseMatches.value : []);
+        if (labels && !it.row.imdb && withNumber.sure && baseMatches.status === 'fulfilled' && !withRating.candidates.length) {
+          it.row = full;
+          Object.assign(it, withNumber);
+        } else {
+          it.candidates = [...withNumber.candidates.map((m) => ({ ...m, numbered: true })), ...withRating.candidates];
+          if (!it.candidates.length && (!labels || baseMatches.status === 'rejected' || fullMatches.status === 'rejected')) it.error = 'Both meanings of the number could not be checked.';
+        }
+      } finally {
+        byId.add(it); // The ordinary search must not promote either meaning to a confirmed match.
+        tick();
+      }
+      continue;
+    }
     if (c?.length) {
       const { wrongKind: _, ...best } = choose(it.row, c);
       Object.assign(it, best, it.row.imdb && { sure: false, pick: -1 }); // an id nobody lists: the title alone may be another film
@@ -382,7 +427,7 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
 /** Whether the first candidate is a fair guess: the same title, of the kind asked for. Look-alikes are not. */
 export const likely = (it: Item) => {
   const c = it.candidates[0];
-  return !!c && k(c.name) === k(it.row.name) && (!it.row.kind || c.kind === it.row.kind) && (!it.row.year || !c.year || Math.abs(c.year - it.row.year) <= 1);
+  return !!c && !c.numbered && !it.candidates.some((m) => m.numbered) && k(c.name) === k(it.row.name) && (!it.row.kind || c.kind === it.row.kind) && (!it.row.year || !c.year || Math.abs(c.year - it.row.year) <= 1);
 };
 
 /** What the person decided for a series that is marked seen: all of it, or set progress afterwards. */
@@ -412,7 +457,11 @@ export function patchFor(row: Row, existing?: Title): Partial<Title> {
     p.status = row.status;
     if (row.status === 'watched' && row.watchedOn && !existing?.finishedAt) p.finishedAt = row.watchedOn;
     // Without its date, it may have been seen before anything you said about it here.
-    if (upgrade) Object.assign(p, { firstWatchedAt: row.watchedOn ?? now() }, !row.watchedOn && { hindsight: true });
+    if (row.status === 'watched') {
+      const first = row.firstOn ?? row.watchedOn;
+      p.firstWatchedAt = first ?? now();
+      if (!first || (existing?.expectedAt && first === dayKey(new Date(existing.expectedAt)))) p.hindsight = true;
+    }
   }
   return p;
 }
@@ -429,13 +478,17 @@ export function mergeRows(rows: Row[]): Row {
     rating: latest.find((r) => r.rating)?.rating,
     date: latest[0].date,
     watchedOn: rows.map((r) => r.watchedOn).filter(Boolean).sort().at(-1),
+    firstOn: rows.map((r) => r.watchedOn).filter(Boolean).sort()[0],
     status: rows.some((r) => r.status === 'watched') ? 'watched' : rows[0].status,
     ...(furthest ? { upTo: { ...furthest } } : {}),
   };
 }
 
 /** The episode a line says you have seen up to, if it exists and is out. */
-const episodeAt = (eps: Episode[], row: Row) => eps.find((e) => e.season === row.upTo?.season && e.number === row.upTo?.episode && isAired(e) && !e.missingSince);
+const episodeAt = (t: Title, eps: Episode[], row: Row) => {
+  const matches = eps.filter((e) => e.season === row.upTo?.season && e.number === row.upTo?.episode && canMark(t, e, eps));
+  return matches.length === 1 ? matches[0] : undefined;
+};
 
 const targetKey = (m: Match) => (m.kind === 'film' ? `wd:${m.qid}` : m.tvmaze ? `tvm:${m.tvmaze}` : `show:${m.qid ?? `${k(m.name)}|${m.year}`}`);
 
@@ -450,12 +503,13 @@ export async function commit(items: Item[], plans: Record<number, ShowPlan>, pro
   items.forEach((it, i) => {
     const m = it.candidates[it.pick];
     if (!m) return;
+    const row = rowForMatch(it.row, m);
     const g = groups.get(targetKey(m));
     if (g) {
-      g.rows.push(it.row);
+      g.rows.push(row);
       g.partly ||= plans[i] === 'partly';
       out.merged++;
-    } else groups.set(targetKey(m), { i, m, rows: [it.row], partly: plans[i] === 'partly' });
+    } else groups.set(targetKey(m), { i, m, rows: [row], partly: plans[i] === 'partly' });
   });
   const chosen = [...groups.values()].map((g) => ({ ...g, row: mergeRows(g.rows) }));
   const library = await db.titles.toArray();
@@ -473,7 +527,7 @@ export async function commit(items: Item[], plans: Record<number, ShowPlan>, pro
     if (t.kind !== 'show' || row.status !== 'watched') return;
     const eps = await db.episodes.where('titleId').equals(id).toArray();
     const here = whereIn(eps, new Set(await db.seen.where('titleId').equals(id).primaryKeys())).lastSeen;
-    const at = episodeAt(eps, row);
+    const at = episodeAt(t, eps, row);
     // Marks you took away were your decision: then it is asked, not set.
     const cleared = !here && (await db.removed.bulkGet(eps.map((e) => `seen:${e.id}`))).some((x) => !!x);
     if (!here && at && !cleared && (t.status === 'want' || t.status === 'watching')) {

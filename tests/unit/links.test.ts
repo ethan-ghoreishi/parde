@@ -44,7 +44,7 @@ describe('patterns', () => {
 describe('hosts', () => {
   it('finds and replaces hosts exactly', () => {
     expect(hostOf('https://www.Old.to/a')).toBe('old.to');
-    expect(replaceHost('https://www.old.to/a/{s}?q=old.to', 'old.to', 'new.se')).toBe('https://www.new.se/a/{s}?q=old.to');
+    expect(replaceHost('http://www.old.to/a/{s}?q=old.to', 'old.to', 'new.se', 'https')).toBe('https://new.se/a/{s}?q=old.to');
     expect(replaceHost('https://notold.to/a', 'old.to', 'new.se')).toBe('https://notold.to/a');
   });
 });

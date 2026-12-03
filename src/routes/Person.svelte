@@ -25,7 +25,8 @@
 
   const qid = $derived(info?.qid ?? givenQid);
   const name = $derived(info?.name ?? givenName);
-  const mine = $derived(lib.value.filter((t) => t.people.some((p) => (qid && p.qid === qid) || p.name === givenName)));
+  // By Wikidata id when both have one: a namesake is someone else. A name alone (TVmaze cast) matches by name.
+  const mine = $derived(lib.value.filter((t) => t.people.some((p) => (qid && p.qid ? p.qid === qid : p.name === givenName))));
   const mineAvg = $derived(mean(mine.filter((t) => t.rating !== undefined).map((t) => t.rating!)));
   const owned = (c: Credit) => lib.value.find((t) => t.id === `wd:${c.qid}` || t.qid === c.qid || (c.tvmaze && t.tvmaze === c.tvmaze));
   const roles = $derived([...new Set((work ?? []).flatMap((c) => c.roles))]);

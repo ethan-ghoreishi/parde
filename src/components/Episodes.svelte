@@ -53,8 +53,8 @@
           <span class="muted small">{done}/{eps.length} seen</span>
         </button>
         {#if openSeasons.has(s)}
-          {#if eps.some((e) => !seen.has(e.id) && isAired(e))}
-            <button class="small ghost" onclick={() => bulk(`Season ${s} marked seen`, () => setSeasonSeen(title.id, s, true))}>Mark {eps.every((e) => isAired(e)) ? 'season' : 'all out so far'} seen</button>
+          {#if eps.some((e) => !seen.has(e.id) && canMark(title, e, episodes))}
+            <button class="small ghost" onclick={() => bulk(`Season ${s} marked seen`, () => setSeasonSeen(title.id, s, true))}>Mark {eps.every((e) => seen.has(e.id) || canMark(title, e, episodes)) ? 'season' : 'all out so far'} seen</button>
           {:else if done}
             <button class="small ghost" onclick={() => bulk(`Season ${s} unmarked`, () => setSeasonSeen(title.id, s, false))}>Unmark season</button>
           {/if}
@@ -67,7 +67,7 @@
             {@const aired = isAired(e)}
             <li class:on class:next={focus?.id === e.id}>
               <div class="ep">
-                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e)} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
+                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e, episodes)} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
                 <button class="ghost line" onclick={() => (expanded = expanded === e.id ? null : e.id)} aria-expanded={expanded === e.id}>
                   <span class="code">{code(e)}</span>
                   <span class="name">{e.name}</span>
@@ -85,7 +85,7 @@
                       <button class="small ghost" onclick={() => (revealed = new Set([...revealed, e.id]))}>Show summary (may spoil)</button>
                     {/if}
                   {/if}
-                  {#if !on && aired}
+                  {#if !on && canMark(title, e, episodes)}
                     <button class="small" onclick={() => bulk(`Seen up to ${code(e)}`, () => seenUpTo(e))}>Seen everything up to here</button>
                   {/if}
                   <Sources {title} {links} season={e.season} episode={e.number} heading="Sources for {code(e)}" />

@@ -1,8 +1,9 @@
-import { db, getSetting, now, setSetting, uid, USER_FIELDS, type Dismissed, type Episode, type Link, type Status, type Title } from './db';
+import { db, getSetting, now, recordedTitle, setSetting, uid, USER_FIELDS, type Dismissed, type Episode, type Link, type Status, type Title } from './db';
 import { fetchShow, showUpdates, toEpisode } from './api/tvmaze';
 import { filmMeta, filmMetas, qidForImdb, wikidataMeta, type Meta } from './api/wiki';
-import { byOrder, canMark, completeSchedule, isAired, isListed, onCalendar, progress } from './schedule';
-import { cleanUrl, replaceHost, hostOf } from './links';
+import { byOrder, canConfirmFinish, canMark, completeSchedule, isAired, isListed, onCalendar, progress } from './schedule';
+import { cleanUrl, replaceHost } from './links';
+import type { Site } from './sites';
 
 const defined = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 /** Looked-up details worth storing: one that came back missing or empty never wipes a good one. */
@@ -34,18 +35,27 @@ function once(id: string, run: () => Promise<void>): Promise<string> {
 }
 
 /** A title already here is left exactly as it is. */
-export const addFilm = (qid: string, patch: Partial<Title> = {}, known?: Meta, needsDetails = false) =>
+export const addFilm = (qid: string, patch: Partial<Title> = {}) =>
   once(`wd:${qid}`, async () => {
-    const id = `wd:${qid}`;
-    if (await db.titles.get(id)) return;
-    const meta = known ?? (await filmMeta(qid));
-    await db.transaction('rw', db.titles, db.removed, db.dismissed, async () => {
-      if (await db.titles.get(id)) return;
-      await db.titles.add(newTitle(id, meta, needsDetails ? { ...patch, enrichedAt: undefined } : patch));
-      await clearDismissal(qid);
-    });
-    persistStorage();
+    if (await db.titles.get(`wd:${qid}`)) return;
+    const meta = await filmMeta(qid);
+    await storeFilm(qid, meta, patch);
   });
+
+export async function storeFilm(qid: string, meta: Meta, patch: Partial<Title>) {
+  const id = `wd:${qid}`;
+  const result = await db.transaction('rw', [db.titles, db.removed, db.dismissed, db.links, db.watches, db.seen], async () => {
+    if (await db.titles.get(id)) return { id, added: false };
+    const series = await db.titles.where('qid').equals(qid).first();
+    if (series) throw new Error(`${series.name} is already in your library as a series.`);
+    const before = await titleHolding(id);
+    await db.titles.add(newTitle(id, meta, patch));
+    await clearDismissal(qid);
+    return { id, added: true, holds: !before ? await titleHolding(id) : undefined };
+  });
+  persistStorage();
+  return result;
+}
 
 /**
  * Many films at once (an import): metadata 50 per request, with patience when Wikimedia is busy.
@@ -63,7 +73,7 @@ export async function addFilms(entries: { qid: string; patch: Partial<Title> }[]
     return m ? [newTitle(`wd:${e.qid}`, m, e.patch)] : [];
   });
   const added = await db.transaction('rw', db.titles, db.removed, db.dismissed, async () => {
-    const here = new Set((await db.titles.bulkGet(rows.map((r) => r.id))).filter(Boolean).map((t) => t!.id));
+    const here = new Set((await db.titles.toArray()).flatMap((t) => [t.id, ...(t.qid ? [`wd:${t.qid}`] : [])]));
     const add = rows.filter((r) => !here.has(r.id));
     await db.titles.bulkAdd(add);
     for (const r of add) await clearDismissal(r.qid!);
@@ -118,18 +128,31 @@ async function saveEpisodes(titleId: string, raw: Parameters<typeof toEpisode>[1
 /**
  * TVmaze sometimes lists an episode again under a new id. New, in the same place, with the same date and name, it is
  * the same episode, and its mark goes with it. One that was already `known` beside it is another, renumbered.
+ * If the new one was unmarked after the old one was marked, that later decision stands. Either way the old id is
+ * recorded as gone, so an older backup cannot bring it back as a stray "no longer listed" mark.
  */
 export async function carryMarks(titleId: string, known: Set<number>) {
   const eps = await episodesOf(titleId);
   const have = await seenOf(titleId);
   for (const gone of eps.filter((e) => e.missingSince && have.has(e.id))) {
-    const same = eps.find((e) => !e.missingSince && !known.has(e.id) && byOrder(e, gone) === 0 && !!e.airdate && e.airdate === gone.airdate && e.name === gone.name);
-    if (!same || (!have.has(same.id) && (await db.removed.get(`seen:${same.id}`)))) continue;
-    if (!have.has(same.id)) await db.seen.put({ ...(await db.seen.get(gone.id))!, episodeId: same.id });
+    const matches = eps.filter((e) => !e.missingSince && !known.has(e.id) && sameEpisode(e, gone));
+    if (matches.length !== 1) continue;
+    const [same] = matches;
+    const mark = (await db.seen.get(gone.id))!;
+    const existing = await db.seen.get(same.id);
+    const unmarked = await db.removed.get(`seen:${same.id}`);
+    if ((!existing || existing.seenAt < mark.seenAt) && !(unmarked && unmarked.at >= mark.seenAt)) {
+      await db.seen.put({ ...mark, episodeId: same.id });
+      await db.removed.delete(`seen:${same.id}`);
+      have.add(same.id);
+    }
     await db.seen.delete(gone.id);
-    have.add(same.id);
+    await db.removed.put({ key: `seen:${gone.id}`, at: [now(), mark.seenAt].sort()[1] });
   }
 }
+
+const sameEpisode = (a: Episode, b: Episode) =>
+  a.titleId === b.titleId && byOrder(a, b) === 0 && !!a.airdate && a.airdate === b.airdate && a.name === b.name;
 
 export type InitialProgress = 'all' | { season: number; episode: number };
 
@@ -140,12 +163,15 @@ export async function storeShow(tvmaze: number, { finishedAt, ...patch }: Partia
   const full = (await enrichShow(meta)) ?? meta;
   const qid = full.qid ?? patch.qid;
   if (full.qid && patch.qid && full.qid !== patch.qid) throw new Error('Wikidata and TVmaze disagree about this series. Choose it in Add.');
-  const result = await db.transaction('rw', db.titles, db.episodes, db.seen, db.removed, db.dismissed, async () => {
+  const result = await db.transaction('rw', [db.titles, db.episodes, db.seen, db.removed, db.dismissed, db.links, db.watches], async () => {
     if (await db.titles.get(id)) return { id, added: false, needsProgress: false };
+    if (qid && await db.titles.where('qid').equals(qid).count()) throw new Error('This series is already in your library under another identity.');
+    const before = await titleHolding(id);
     await db.titles.add({ ...newTitle(id, full, patch), syncedAt: now() });
     if (qid) await clearDismissal(qid);
     await saveEpisodes(id, episodes);
-    const aired = (await episodesOf(id)).filter((e) => isAired(e));
+    const stored = await episodesOf(id);
+    const aired = stored.filter((e) => canMark(full, e, stored));
     const matches = initial && initial !== 'all' ? aired.filter((e) => e.season === initial.season && e.number === initial.episode) : [];
     const selected = initial === 'all' ? aired : matches.length === 1 ? aired.filter((e) => byOrder(e, matches[0]) <= 0) : [];
     if (selected.length) {
@@ -154,7 +180,7 @@ export async function storeShow(tvmaze: number, { finishedAt, ...patch }: Partia
     }
     // A date is when you finished it: one still running, or only part seen, has none yet.
     if (finishedAt && (await db.titles.get(id))?.status === 'watched') await update(id, { finishedAt });
-    return { id, added: true, needsProgress: !!initial && !selected.length };
+    return { id, added: true, needsProgress: !!initial && !selected.length, holds: !before ? await titleHolding(id) : undefined };
   });
   persistStorage();
   return result;
@@ -189,14 +215,17 @@ export async function refreshTitle(t: Title, deep = false) {
     const enriched = reEnrich ? await enrichShow(meta) : undefined;
     const kept = { ...meta, ...pickWd(t), critics: [...meta.critics, ...t.critics.filter((c) => c.source !== 'TVmaze')] };
     // A failed (or suddenly empty) Wikidata lookup keeps the people, subjects and scores found before.
-    const full = enriched?.qid && (!t.qid || enriched.qid === t.qid) ? enriched : kept;
     await db.transaction('rw', db.titles, db.episodes, db.seen, db.removed, async () => {
       const cur = await db.titles.get(t.id);
       if (!cur || cur.addedAt !== t.addedAt || (cur.tvmUpdated ?? 0) > (meta.tvmUpdated ?? 0) ||
         ((cur.syncedAt ?? '') > started && (cur.tvmUpdated ?? 0) >= (meta.tvmUpdated ?? 0))) return;
+      const qid = enriched?.qid;
+      const agrees = qid && (cur.qid ? qid === cur.qid : !await db.titles.where('qid').equals(qid).count());
+      const full = agrees ? enriched : kept;
+      if (!full) return;
       const revived = cur.status === 'watched' && cur.showStatus === 'Ended' && !!full.showStatus && full.showStatus !== 'Ended';
       await saveEpisodes(t.id, episodes);
-      await db.titles.put({ ...cur, ...choiceKept(cur), ...filled(full), ...(cur.qid ? { qid: cur.qid } : {}), endedOn: full.endedOn, episodeOrders: full.episodeOrders, ...(revived && !cur.edited?.followed ? { followed: true } : {}), syncedAt: now(), enrichedAt: enriched ? now() : cur.enrichedAt });
+      await db.titles.put({ ...cur, ...filled(full), ...(cur.qid ? { qid: cur.qid } : {}), endedOn: full.endedOn, episodeOrders: full.episodeOrders, ...(revived && !cur.edited?.followed ? { followed: true } : {}), syncedAt: now(), enrichedAt: enriched ? now() : cur.enrichedAt });
       await reconcile(t.id, false, { justEnded: cur.showStatus !== 'Ended' && full.showStatus === 'Ended' });
     });
   } else if (t.qid) {
@@ -204,9 +233,6 @@ export async function refreshTitle(t: Title, deep = false) {
     await saveFilmMeta(t.id, meta, started, t.addedAt);
   }
 }
-
-/** Saved before scores were kept with the choice: the ones it was saved with are about to be replaced, so keep them. */
-const choiceKept = (t: Title) => (t.chosenAt && !t.choiceScores ? { choiceScores: t.critics } : {});
 
 /** Merges into the stored record, so a rating made while this was loading is kept. */
 export async function saveFilmMeta(id: string, meta: Meta, started?: string, addedAt?: string) {
@@ -216,7 +242,7 @@ export async function saveFilmMeta(id: string, meta: Meta, started?: string, add
   await db.transaction('rw', db.titles, async () => {
     const t = await db.titles.get(id);
     if (!t || (addedAt && t.addedAt !== addedAt) || (t.enrichedAt && (!started || t.enrichedAt > started))) return;
-    await db.titles.update(id, { ...filled(rest), ...choiceKept(t), ...(named ? { name } : {}), enrichedAt: now() });
+    await db.titles.update(id, { ...filled(rest), ...(named ? { name } : {}), enrichedAt: now() });
   });
 }
 
@@ -338,20 +364,33 @@ function undoable(titleId: string, change: (t: Title) => Promise<void>): Promise
       db.transaction('rw', tables, async () => {
         const cur = await db.titles.get(titleId);
         if (!cur || cur.addedAt !== t0.addedAt) return;
-        for (const [id, m] of m1) if (!m0.has(id) && (await db.seen.get(id))?.seenAt === m.seenAt) await unmark(titleId, [id]);
+        const kept = new Map((await marksOf(titleId)).map((m) => [m.episodeId, m]));
+        const expected = new Set(m1.keys());
+        for (const [id, m] of m1) {
+          if (m0.has(id)) continue;
+          const old = await db.episodes.get(id);
+          const moved = !kept.has(id) && old?.missingSince && await db.removed.get(`seen:${id}`)
+            ? (await episodesOf(titleId)).filter((e) => !e.missingSince && !m1.has(e.id) && sameEpisode(e, old))
+            : [];
+          const target = moved.length === 1 ? moved[0].id : id;
+          expected.add(target);
+          if (kept.get(target)?.seenAt === m.seenAt && kept.get(target)?.bulk === m.bulk) await unmark(titleId, [target]);
+        }
         for (const [id, m] of m0) {
           const key = `seen:${id}`;
           if (m1.has(id) || (await db.seen.get(id)) || !deleted.has(key) || (await db.removed.get(key))?.at !== deleted.get(key)) continue;
           await db.seen.put(m);
           await db.removed.delete(key);
         }
-        const back = (['status', 'followed', 'finishedAt', 'firstWatchedAt', 'hindsight'] as const).filter((k) => t0[k] !== t1[k] && cur[k] === t1[k] && stamp(cur, k) === stamp(t1, k));
+        const laterProgress = [...kept.keys()].some((id) => !expected.has(id));
+        const back = (['status', 'followed', 'finishedAt', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
+          (!laterProgress || k === 'followed') && t0[k] !== t1[k] && cur[k] === t1[k] && stamp(cur, k) === stamp(t1, k));
         if (back.length) await update(titleId, Object.fromEntries(back.map((k) => [k, t0[k]])));
       });
   });
 }
 
-export const setStatus = (t: Pick<Title, 'id'>, status: Status) =>
+export const setStatus = (t: Pick<Title, 'id'>, status: Status, confirmLast?: number) =>
   undoable(t.id, async (cur) => {
     const patch: Partial<Title> = { status };
     if (status === 'watched' && !cur.firstWatchedAt) patch.firstWatchedAt = now();
@@ -361,7 +400,18 @@ export const setStatus = (t: Pick<Title, 'id'>, status: Status) =>
     // Earlier versions took a dropped show off the calendar: picking it up again puts it back, unless you took it off.
     if (cur.status === 'dropped' && status !== 'dropped' && cur.followed === false && !cur.edited?.followed) patch.followed = true;
     // "Finished" means every episode that is out has been seen; keep the marks in step with it.
-    if (cur.kind === 'show' && status === 'watched') await mark(t.id, (await episodesOf(t.id)).filter((e) => isAired(e)), true);
+    if (cur.kind === 'show' && status === 'watched') {
+      const episodes = await episodesOf(t.id);
+      if (confirmLast !== undefined) {
+        const p = progress(episodes, await seenOf(t.id));
+        if (!canConfirmFinish(cur, p) || p.lastSeen?.id !== confirmLast) throw new Error('The schedule or progress changed. Check the episodes before confirming.');
+      }
+      await mark(t.id, episodes, true);
+      // Confirming a finish just reached: the day of the last episode you ticked is the day you finished.
+      const last = cur.finishedAt ? undefined : progress(await episodesOf(t.id), await seenOf(t.id)).lastSeen;
+      const m = last && (await db.seen.get(last.id));
+      if (m && !m.bulk) patch.finishedAt = m.seenAt;
+    }
     await update(t.id, patch);
   });
 
@@ -424,7 +474,7 @@ export async function logWatch(t: Pick<Title, 'id'>, opts: { date: string; toget
   await db.transaction('rw', db.titles, db.watches, db.episodes, db.seen, db.removed, async () => {
     const cur = await db.titles.get(t.id);
     if (!cur) throw new Error(GONE);
-    if (cur.kind === 'show') await mark(t.id, (await episodesOf(t.id)).filter((e) => isAired(e)), true);
+    if (cur.kind === 'show') await mark(t.id, await episodesOf(t.id), true);
     await db.watches.add({ id: uid(), titleId: t.id, date: opts.date, together: opts.together });
     // finishedAt is the latest viewing: logging an older one does not move it back.
     const latest = !cur.finishedAt || opts.date >= cur.finishedAt.slice(0, 10) ? opts.date : cur.finishedAt;
@@ -459,10 +509,19 @@ export function deleteWatch(id: string): Promise<Undo> {
   });
 }
 
-export function removeTitle(id: string): Promise<Undo> {
+export async function titleHolding(id: string): Promise<string> {
+  const [title, seen, links, watches] = await Promise.all([
+    db.titles.get(id), marksOf(id), db.links.where('titleId').equals(id).toArray(), db.watches.where('titleId').equals(id).toArray(),
+  ]);
+  return !title && !seen.length && !links.length && !watches.length ? '' :
+    JSON.stringify([title ? recordedTitle(title) : null, seen, links.map(({ usedAt: _, ...link }) => link), watches]);
+}
+
+export function removeTitle(id: string, expected?: string): Promise<Undo> {
   const parts = [db.episodes, db.seen, db.watches, db.links];
   const tables = [db.titles, ...parts, db.removed];
   return db.transaction('rw', tables, async () => {
+    if (expected !== undefined && expected !== await titleHolding(id)) throw new Error('This title has changed since you added it. Your work was kept.');
     const t = await db.titles.get(id);
     if (!t) return async () => {};
     const rows: unknown[][] = [];
@@ -502,14 +561,18 @@ export async function reconcile(titleId: string, byUser = true, o: { unmarked?: 
   const t = await db.titles.get(titleId);
   if (!t || t.kind !== 'show') return;
   const eps = await episodesOf(titleId);
-  const p = progress(eps, await seenOf(titleId));
+  const seen = await seenOf(titleId);
+  const p = progress(eps, seen);
   const marked = byUser && !o.unmarked;
   let patch: Partial<Title> | undefined;
   if (t.status === 'dropped' || (t.status === 'paused' && !byUser)) {
     // your decision: leave it
+  } else if (t.status === 'watched' && byUser && o.unmarked && p.skipped) {
+    patch = { status: 'watching' };
   } else if (t.status === 'watched' && p.next && (byUser || (p.lastSeen && isAired(p.next) && onCalendar(t)))) {
     if (!p.lastSeen || isAired(p.next)) patch = { status: 'watching' };
-  } else if (p.lastSeen && !p.next && completeSchedule(t, eps) && (marked || (o.justEnded && t.status === 'watching' && !p.unlisted))) {
+  } else if (p.lastSeen && !p.next && !p.unlisted && eps.every((e) => e.missingSince || !e.airdate || seen.has(e.id)) && completeSchedule(t, eps) &&
+      (marked || (o.justEnded && t.status === 'watching'))) {
     if (t.status !== 'watched') {
       const last = await db.seen.get(p.lastSeen.id);
       patch = { status: 'watched', ...(t.finishedAt || !last || last.bulk ? {} : { finishedAt: last.seenAt }) };
@@ -536,10 +599,12 @@ export function reconcileShows() {
 
 async function mark(titleId: string, eps: Pick<Episode, 'id'>[], bulk = false) {
   const have = await seenOf(titleId);
-  const stored = await db.episodes.bulkGet(eps.map((e) => e.id));
+  const t = await db.titles.get(titleId);
+  const all = await episodesOf(titleId);
+  const want = new Set(eps.map((e) => e.id));
   const seenAt = now();
-  // Never one still to come. One without any date, before where you are, is not to come.
-  const add = stored.filter((e): e is Episode => !!e && e.titleId === titleId && !e.missingSince && (!e.airdate || isAired(e)) && !have.has(e.id));
+  // Never one still to come (see canMark).
+  const add = all.filter((e) => want.has(e.id) && !!t && canMark(t, e, all) && !have.has(e.id));
   await db.seen.bulkPut(add.map((e) => ({ episodeId: e.id, titleId, seenAt, ...(bulk ? { bulk } : {}) })));
   await db.removed.bulkDelete(add.map((e) => `seen:${e.id}`));
 }
@@ -554,25 +619,28 @@ async function unmark(titleId: string, ids: number[]) {
 
 export const setSeen = (ep: Episode, on: boolean) =>
   undoable(ep.titleId, async (t) => {
-    if (on && !(await db.episodes.get(ep.id).then((e) => e && canMark(t, e)))) throw new Error('This episode is not out yet.');
+    const e = on ? await db.episodes.get(ep.id) : undefined;
+    if (on && e?.missingSince) throw new Error('This episode is no longer listed by TVmaze.');
+    if (on && !(e && canMark(t, e, await episodesOf(ep.titleId)))) throw new Error('This episode is not out yet.');
     await (on ? mark(ep.titleId, [ep]) : unmark(ep.titleId, [ep.id]));
     await reconcile(ep.titleId, true, { unmarked: !on });
   });
 
 /** Several episodes of one show just watched (a season drop on the calendar). */
 export const setSeenAll = (titleId: string, eps: Episode[]) =>
-  undoable(titleId, async () => {
+  undoable(titleId, async (t) => {
     const current = await db.episodes.bulkGet(eps.map((e) => e.id));
-    if (current.some((e) => !e || e.titleId !== titleId || e.missingSince || !isAired(e))) throw new Error('The schedule changed. Check the episode list and try again.');
+    const all = await episodesOf(titleId);
+    if (current.some((e) => !e || e.titleId !== titleId || !canMark(t, e, all))) throw new Error('The schedule changed. Check the episode list and try again.');
     await mark(titleId, eps);
     await reconcile(titleId);
   });
 
 /** Mark this episode and everything before it as seen (catching up on a show). */
 export const seenUpTo = (ep: Episode) =>
-  undoable(ep.titleId, async () => {
+  undoable(ep.titleId, async (t) => {
     const eps = await episodesOf(ep.titleId);
-    const target = eps.find((e) => e.id === ep.id && byOrder(e, ep) === 0 && !e.missingSince && isAired(e));
+    const target = eps.find((e) => e.id === ep.id && byOrder(e, ep) === 0 && canMark(t, e, eps));
     if (!target) throw new Error('This episode has moved or is not out yet. Check the list and try again.');
     await mark(ep.titleId, eps.filter((e) => byOrder(e, target) <= 0), true);
     await reconcile(ep.titleId);
@@ -581,20 +649,21 @@ export const seenUpTo = (ep: Episode) =>
 /** Every episode that is out so far: "we have seen all of it". */
 export const seenAllAired = (titleId: string) =>
   undoable(titleId, async () => {
-    await mark(titleId, (await episodesOf(titleId)).filter((e) => isAired(e)), true);
+    await mark(titleId, await episodesOf(titleId), true);
     await reconcile(titleId);
   });
 
 /** "We are up to here": exactly the episodes up to `ep` that are out are seen (none if `ep` is null). */
 export const setProgress = (titleId: string, ep: Episode | null) =>
-  undoable(titleId, async () => {
+  undoable(titleId, async (t) => {
     const eps = await episodesOf(titleId);
     const have = await seenOf(titleId);
-    const target = ep && eps.find((e) => e.id === ep.id && byOrder(e, ep) === 0 && !e.missingSince && isAired(e));
+    const target = ep && eps.find((e) => e.id === ep.id && byOrder(e, ep) === 0 && canMark(t, e, eps));
     if (ep && !target) throw new Error('This episode has moved or is not out yet. Choose again.');
     const upTo = new Set(target ? eps.filter((e) => byOrder(e, target) <= 0 && isListed(e, have) && (!e.airdate || isAired(e) || have.has(e.id))).map((e) => e.id) : []);
-    // Marks you already had keep their dates; marks for episodes no longer stored are left alone.
-    await unmark(titleId, eps.filter((e) => !e.missingSince && !upTo.has(e.id)).map((e) => e.id));
+    // Marks you already had keep their dates. One for an episode no longer listed stays as history, unless it is past
+    // where you now say you are: it would otherwise still count as where you are.
+    await unmark(titleId, eps.filter((e) => !upTo.has(e.id) && (!e.missingSince || !target || byOrder(e, target) > 0)).map((e) => e.id));
     await mark(titleId, eps.filter((e) => upTo.has(e.id)), true);
     await reconcile(titleId, true, { unmarked: !ep });
   });
@@ -603,7 +672,7 @@ export const setProgress = (titleId: string, ep: Episode | null) =>
 export const setSeasonSeen = (titleId: string, season: number, on: boolean) =>
   undoable(titleId, async () => {
     const eps = (await episodesOf(titleId)).filter((e) => e.season === season);
-    await (on ? mark(titleId, eps.filter((e) => isAired(e)), true) : unmark(titleId, eps.map((e) => e.id)));
+    await (on ? mark(titleId, eps, true) : unmark(titleId, eps.map((e) => e.id)));
     await reconcile(titleId, true, { unmarked: !on });
   });
 
@@ -630,10 +699,12 @@ export async function editLink(id: string, patch: Partial<Pick<Link, 'url' | 'la
   if (!(await db.links.update(id, edit ? { ...patch, editedAt: now() } : patch))) throw new Error('This source is no longer saved.');
 }
 
-export async function markSource(id: string, broken: boolean, season?: number, episode?: number) {
+export async function markSource(source: Pick<Link, 'id' | 'url'>, broken: boolean, season?: number, episode?: number) {
+  const { id, url } = source;
   await db.transaction('rw', db.links, async () => {
     const link = await db.links.get(id);
     if (!link) throw new Error('This source is no longer saved.');
+    if (link.url !== url) throw new Error('This source address changed. Open the updated source and try again.');
     if (season !== undefined && episode !== undefined && link.episode === undefined && !link.broken) {
       const key = `${season}:${episode}`;
       const failed = new Set(link.failedEpisodes);
@@ -660,21 +731,79 @@ export function deleteLink(id: string): Promise<Undo> {
   });
 }
 
-/** A site moved domain: rewrite every saved link on the old host and clear their broken marks. */
-export async function moveDomain(from: string, to: string): Promise<number> {
-  const target = to.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(target)) throw new Error('Enter just the new domain, like example.org');
-  let n = 0;
-  await db.transaction('rw', db.links, async () => {
-    const all = await db.links.toArray();
-    for (const l of all) {
-      if (hostOf(l.url) !== from) continue;
-      const url = replaceHost(l.url, from, target);
-      if (url !== l.url && cleanUrl(url)) {
-        await db.links.update(l.id, { url, broken: false, failedEpisodes: undefined, editedAt: now() });
-        n++;
-      }
+/**
+ * You say a site moved: every saved link and search site on the old host points to the new one, same path,
+ * and their broken marks go, since they were about the old address. Whether each page is still there is not
+ * known until you open it. Undo puts back what has not been changed since.
+ */
+export async function moveDomain(from: string, to: string) {
+  const address = /^(?:(https?):\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\/?$/i.exec(to.trim().toLowerCase());
+  if (!address) throw new Error('Enter just the new domain, like example.org');
+  const [, protocol, target] = address;
+  const at = now();
+  const moved: { before: Link; after: Link }[] = [];
+  let sites: { before: Site[]; after: Site[] } | undefined;
+  await db.transaction('rw', db.links, db.settings, async () => {
+    for (const l of await db.links.toArray()) {
+      const url = replaceHost(l.url, from, target, protocol);
+      if (url === l.url || !cleanUrl(url)) continue;
+      const { failedEpisodes: _, ...rest } = l;
+      const after = { ...rest, url, broken: false, editedAt: at };
+      moved.push({ before: l, after });
+      await db.links.put(after);
+    }
+    const list = await getSetting<Site[] | undefined>('sites', undefined);
+    const next = list?.map((s) => {
+      const url = replaceHost(s.url, from, target, protocol);
+      return url === s.url ? s : { ...s, url };
+    });
+    if (list && next?.some((s, i) => s !== list[i])) {
+      sites = { before: list, after: next };
+      await setSetting('sites', sites.after);
     }
   });
-  return n;
+  const siteCount = sites ? sites.after.filter((s, i) => s !== sites!.before[i]).length : 0;
+  if (!moved.length && !siteCount && target === from) throw new Error('That is the address it already has.');
+  const undo = () =>
+    db.transaction('rw', db.links, db.settings, async () => {
+      // Opening a link since is not a change to it; anything else is, even within the same millisecond.
+      const same = (a: Link, b: Link) => JSON.stringify({ ...a, usedAt: 0 }) === JSON.stringify({ ...b, usedAt: 0 });
+      let reverted = 0;
+      for (const { before, after } of moved) {
+        const cur = await db.links.get(before.id);
+        if (cur && same(cur, after)) {
+          await db.links.put({ ...before, usedAt: cur.usedAt });
+          reverted++;
+        }
+      }
+      const current = await getSetting<Site[] | undefined>('sites', undefined);
+      if (sites && current) {
+        const key = (s: Site) => JSON.stringify([s.name, s.url]);
+        const moves = sites.after.flatMap((s, i) => s !== sites!.before[i] ? [[key(s), sites!.before[i]] as const] : []);
+        if (JSON.stringify(current) === JSON.stringify(sites.after)) {
+          await setSetting('sites', sites.before);
+          reverted += siteCount;
+        } else {
+          const afterKeys = sites.after.map(key);
+          const currentKeys = current.map(key);
+          const list = current.map((s, i) => {
+            const k = currentKeys[i];
+            const back = moves.find(([a]) => a === k)?.[1];
+            if (!back || afterKeys.indexOf(k) !== afterKeys.lastIndexOf(k) ||
+                currentKeys.indexOf(k) !== currentKeys.lastIndexOf(k) || currentKeys.includes(key(back))) return s;
+            reverted++;
+            return back;
+          });
+          if (list.some((s, i) => s !== current[i])) await setSetting('sites', list);
+        }
+      }
+      return reverted === moved.length + siteCount ? 'Address change undone' :
+        `${reverted} restored. Later changes were kept.`;
+    });
+  return { n: moved.length, sites: siteCount, to: target, undo };
+}
+
+export function movedText({ n, sites, to }: { n: number; sites: number; to: string }) {
+  const what = [n && `${n} saved link${n === 1 ? '' : 's'}`, sites && `${sites} search site${sites === 1 ? '' : 's'}`].filter(Boolean).join(' and ');
+  return what ? `${what} now point${n + sites === 1 ? 's' : ''} to ${to}` : `Nothing saved was on the old address`;
 }
