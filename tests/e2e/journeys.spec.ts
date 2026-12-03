@@ -825,7 +825,7 @@ test('when a site stops working: your other sites, a page you paste, or a moved 
   await rescue.getByRole('button', { name: 'site-a.org moved to a new address?' }).click();
   await rescue.getByRole('textbox', { name: /New address/ }).fill('https://site-b.org/');
   await rescue.getByRole('button', { name: 'Move my links' }).click();
-  await expect(page.locator('.toast').first()).toContainText('1 saved link now point to site-b.org');
+  await expect(page.locator('.toast').first()).toContainText('1 saved link now points to site-b.org');
   await expect(rescue).toBeHidden();
   await expect(where.getByRole('button', { name: 'site-b.org', exact: true })).toBeEnabled();
   const [moved] = await Promise.all([page.waitForEvent('popup'), where.getByRole('button', { name: 'site-b.org', exact: true }).click()]);

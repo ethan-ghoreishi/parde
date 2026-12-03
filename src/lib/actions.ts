@@ -684,19 +684,21 @@ export function deleteLink(id: string): Promise<Undo> {
  * and their broken marks go, since they were about the old address. Whether each page is still there is not
  * known until you open it. Undo puts back what has not been changed since.
  */
-export async function moveDomain(from: string, to: string): Promise<{ n: number; sites: number; undo: Undo }> {
+export async function moveDomain(from: string, to: string): Promise<{ n: number; sites: number; to: string; undo: Undo }> {
   const target = to.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/^www\./, '');
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(target)) throw new Error('Enter just the new domain, like example.org');
   if (target === from) throw new Error(`That is the address it already has.`);
   const at = now();
-  const before: Link[] = [];
+  const moved: { before: Link; after: Link }[] = [];
   let sites: { before: Site[]; after: Site[] } | undefined;
   await db.transaction('rw', db.links, db.settings, async () => {
     for (const l of await db.links.toArray()) {
       const url = hostOf(l.url) === from ? replaceHost(l.url, from, target) : l.url;
       if (url === l.url || !cleanUrl(url)) continue;
-      before.push(l);
-      await db.links.update(l.id, { url, broken: false, failedEpisodes: undefined, editedAt: at });
+      const { failedEpisodes: _, ...rest } = l;
+      const after = { ...rest, url, broken: false, editedAt: at };
+      moved.push({ before: l, after });
+      await db.links.put(after);
     }
     const list = await getSetting<Site[] | undefined>('sites', undefined);
     if (list?.some((s) => hostOf(s.url) === from)) {
@@ -706,11 +708,18 @@ export async function moveDomain(from: string, to: string): Promise<{ n: number;
   });
   const undo = () =>
     db.transaction('rw', db.links, db.settings, async () => {
-      for (const l of before) {
-        const cur = await db.links.get(l.id);
-        if (cur?.editedAt === at) await db.links.put({ ...l, usedAt: cur.usedAt }); // untouched since the move
+      // Opening a link since is not a change to it; anything else is, even within the same millisecond.
+      const same = (a: Link, b: Link) => JSON.stringify({ ...a, usedAt: 0 }) === JSON.stringify({ ...b, usedAt: 0 });
+      for (const { before, after } of moved) {
+        const cur = await db.links.get(before.id);
+        if (cur && same(cur, after)) await db.links.put({ ...before, usedAt: cur.usedAt });
       }
       if (sites && JSON.stringify(await getSetting('sites', undefined)) === JSON.stringify(sites.after)) await setSetting('sites', sites.before);
     });
-  return { n: before.length, sites: sites ? sites.after.filter((s, i) => s !== sites!.before[i]).length : 0, undo };
+  return { n: moved.length, sites: sites ? sites.after.filter((s, i) => s !== sites!.before[i]).length : 0, to: target, undo };
+}
+
+export function movedText({ n, sites, to }: { n: number; sites: number; to: string }) {
+  const what = [n && `${n} saved link${n === 1 ? '' : 's'}`, sites && `${sites} search site${sites === 1 ? '' : 's'}`].filter(Boolean).join(' and ');
+  return what ? `${what} now point${n + sites === 1 ? 's' : ''} to ${to}` : `Nothing saved was on the old address`;
 }

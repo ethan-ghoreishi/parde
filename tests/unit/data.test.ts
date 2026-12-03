@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, getSetting, setSetting, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore, undoInfo } from '../../src/lib/backup';
 import { onCalendar } from '../../src/lib/schedule';
-import { editLink, logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
+import { editLink, movedText, logWatch, setSeen, seenUpTo, moveDomain, addLink, removeTitle, setStatus, setSeasonSeen, setProgress, reconcile, reconcileShows, refreshTitle, seenAllAired } from '../../src/lib/actions';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
   id, kind: 'film', name: id, genres: [], people: [], subjects: [], countries: [], languages: [], critics: [],
@@ -374,7 +374,9 @@ describe('links', () => {
     await addLink('wd:Q3', 'https://other.to/a');
     await setSetting('sites', [{ name: 'Old', url: 'https://old.to/search?k={q}' }, { name: 'Other', url: 'https://other.to/?q={q}' }]);
     const moved = await moveDomain('old.to', 'https://new.se/');
-    expect([moved.n, moved.sites]).toEqual([2, 1]);
+    expect([moved.n, moved.sites, moved.to]).toEqual([2, 1, 'new.se']);
+    expect(movedText(moved)).toBe('2 saved links and 1 search site now point to new.se');
+    expect(movedText({ n: 1, sites: 0, to: 'x.org' })).toBe('1 saved link now points to x.org');
     const urls = (await db.links.toArray()).map((x) => x.url).sort();
     expect(urls).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.new.se/{s}/{e}']);
     expect((await db.links.get(l.id))?.broken).toBe(false);

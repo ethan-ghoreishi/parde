@@ -2,7 +2,7 @@
   import type { Link, Title } from '../lib/db';
   import { resolveLinks, hostOf, isPattern, suggestPattern, openExternal, cleanUrl, expand, type Level } from '../lib/links';
   import { code } from '../lib/schedule';
-  import { addLink, deleteLink, editLink, markSource, moveDomain } from '../lib/actions';
+  import { addLink, deleteLink, editLink, markSource, moveDomain, movedText } from '../lib/actions';
   import { copy, toast, undoable, errorText } from '../lib/ui.svelte';
   import { now } from '../lib/db';
   import { live } from '../lib/live.svelte';
@@ -90,8 +90,8 @@
     if (!stuck) return;
     const from = hostOf(stuck.url);
     try {
-      const { n, sites, undo } = await moveDomain(from, newHost);
-      undoable(`${n} saved link${n === 1 ? '' : 's'}${sites ? ` and ${sites} search site${sites === 1 ? '' : 's'}` : ''} now point to ${newHost.trim().replace(/^https?:\/\/(www\.)?/, '').replace(/[/?#].*$/, '')}`, undo);
+      const moved = await moveDomain(from, newHost);
+      undoable(movedText(moved), moved.undo);
       failed = null;
       moving = false;
       newHost = '';

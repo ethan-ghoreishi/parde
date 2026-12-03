@@ -3,7 +3,7 @@
   import { db, getSetting, setSetting, type Link } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { buildBackup, saveBackup, shareBackup, parseBackup, restore, undoRestore, undoInfo, type Backup, type Restored } from '../lib/backup';
-  import { moveDomain, persistStorage } from '../lib/actions';
+  import { moveDomain, movedText, persistStorage } from '../lib/actions';
   import { hostOf } from '../lib/links';
   import { DEFAULT_SITES, newSite, validSite, type Site } from '../lib/sites';
   import { formatDay, ago } from '../lib/format';
@@ -152,8 +152,8 @@
   let newDomain = $state('');
   async function doMove(from: string) {
     try {
-      const { n, sites, undo } = await moveDomain(from, newDomain);
-      undoable(`Updated ${n} link${n === 1 ? '' : 's'}${sites ? ` and ${sites} search site${sites === 1 ? '' : 's'}` : ''}`, undo);
+      const moved = await moveDomain(from, newDomain);
+      undoable(movedText(moved), moved.undo);
       moving = null;
       newDomain = '';
     } catch (e) {
