@@ -2,7 +2,7 @@
   import { db, getSetting, type Status, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { update, setStatus, setExpectation, refreshTitle, removeTitle, sawScores, setSeen, seenUpTo, deleteWatch, editLink, type Undo } from '../lib/actions';
-  import { progress, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
+  import { progress, canConfirmFinish, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
   import { resolveLinks, openExternal, hostOf, watchText } from '../lib/links';
   import { formatDay, ago, runtime } from '../lib/format';
   import { EXPECTATIONS } from '../lib/taste';
@@ -209,7 +209,7 @@
             <div class="small muted">{prog.seenCount ? 'Up next' : 'Start with'}</div>
             <div class="next-ep"><strong>{code(next)}</strong> {next.name}</div>
             {#if !isAired(next)}
-              <p class="small muted">{rel.kind === 'stream' ? `Released on ${rel.where}` : rel.kind === 'broadcast' ? `Airs on ${rel.where}` : 'Airs'} {formatDay(localDay(next))}</p>
+              <p class="small muted">{rel.kind === 'stream' ? `Scheduled for ${rel.where}` : rel.kind === 'broadcast' ? `Airs on ${rel.where}` : 'Airs'} {formatDay(localDay(next))}</p>
             {/if}
             <div class="row">
               {#if best}
@@ -222,10 +222,10 @@
             <ProgressPicker titleId={t.id} label={prog.seenCount ? 'Seen up to' : 'Seen some already? Up to'} />
           {:else if t.kind === 'show' && epsQ.value.length}
             <p>{!prog.seenCount ? 'No episode has a date yet.' : t.showStatus !== 'Ended' ? 'You’re up to date: no more episodes have a date yet.' : finished || t.status === 'watched' ? 'You’ve finished the series.' : 'You’ve seen the last episode listed.'}</p>
-            {#if t.status !== 'watched' && t.showStatus === 'Ended' && prog.seenCount}
+            {#if prog.lastSeen && canConfirmFinish(t, prog)}
               <!-- Parde cannot prove the list is complete: you can. -->
               <div class="row">
-                <button class="primary" onclick={() => pickStatus('watched', 'Finished')}>We’ve finished it</button>
+                <button class="primary" onclick={() => act('Series finished', () => setStatus(t!, 'watched', prog.lastSeen!.id))}>{prog.skipped ? 'Mark all seen and finish' : 'We’ve finished it'}</button>
                 <button class="ghost small" onclick={() => (logOpen = true)}>Log with a date and rating…</button>
               </div>
             {:else if t.status !== 'watched'}<button onclick={() => (logOpen = true)}>Log as finished</button>{/if}

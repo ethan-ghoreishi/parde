@@ -79,6 +79,11 @@ async function wdSearch(q: string) {
 
 const yearIn = (s?: string) => Number(s?.match(/\b(18|19|20)\d{2}\b/)?.[0]) || undefined;
 
+export function exactTitle(q: string, hit: { name: string; year?: number }) {
+  const { text, year } = splitYear(q);
+  return key(hit.name) === key(q) || (key(hit.name) === key(text) && (!year || year === hit.year));
+}
+
 /** Exact title first, then a matching year, otherwise keep the source's own (popularity-aware) order. */
 export function rankHits<T extends { name: string; year?: number }>(q: string, hits: T[]): T[] {
   const { text, year } = splitYear(q);

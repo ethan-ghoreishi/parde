@@ -1,4 +1,4 @@
-import { db, now, STORES, USER_FIELDS, type Dismissed, type Episode, type Link, type Removed, type Seen, type StoreName, type Title, type Watch } from './db';
+import { db, now, recordedTitle, STORES, USER_FIELDS, type Dismissed, type Episode, type Link, type Removed, type Seen, type StoreName, type Title, type Watch } from './db';
 import { carryMarks, reconcile } from './actions';
 import { cleanUrl } from './links';
 
@@ -126,7 +126,7 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
       : r.key === 'scoresSeen' && !(isObj(r.value) && Object.values(r.value).every(isDate)) ? 'bad record of scores opened'
       : null,
   },
-  dismissed: { key: 'qid', clean: (r) => ({ ...r, critics: scores(r.critics) }), check: (r) => (!META.qid(r.qid) || !optDate(r.at) || !optDate(r.scoresAt) || !optStr(r.name) || (r.kind !== undefined && r.kind !== 'film' && r.kind !== 'show') ? 'bad dismissed item' : null) },
+  dismissed: { key: 'qid', clean: (r) => ({ ...r, critics: scores(r.critics) }), check: (r) => (!META.qid(r.qid) || !optDate(r.at) || !optDate(r.scoresAt) || !optBool(r.choiceScoresKept) || !optStr(r.name) || (r.kind !== undefined && r.kind !== 'film' && r.kind !== 'show') ? 'bad dismissed item' : null) },
   removed: { key: 'key', check: (r) => (!isStr(r.key) || !/^(title|seen|link|watch|dismissed):./.test(r.key) || !isDate(r.at) ? 'bad removal record' : null) },
 };
 /** Sections added after the first backups were made: an older file does not have them. */
@@ -186,6 +186,13 @@ export function parseBackup(text: string): Parsed {
   }
   // Episodes belong to a series. A record whose title is not in the file is kept: it fits again if the title returns.
   const kinds = new Map((data.titles as Title[]).map((t) => [t.id, t.kind]));
+  const owners = new Map((data.episodes as Episode[]).map((e) => [e.id, e.titleId]));
+  data.seen = (data.seen as Seen[]).filter((m) => {
+    const owner = owners.get(m.episodeId);
+    if (!owner || owner === m.titleId) return true;
+    problems.push(`seen: episode ${m.episodeId} belongs to another series`);
+    return false;
+  });
   for (const s of ['episodes', 'seen'] as const) {
     const bad = (data[s] as Seen[]).filter((r) => (kinds.get(r.titleId) ?? (r.titleId.startsWith('tvm:') ? 'show' : 'film')) !== 'show');
     if (!bad.length) continue;
@@ -256,12 +263,16 @@ export function mergeTitle(here: Title, file: Title): Title {
     }
     if (h || o) out.edited![f] = [h, o].filter(Boolean).sort().at(-1);
   }
-  // Two different notes and no way to tell which is newer (from before edits were dated): writing is not replaceable, keep both,
-  // the more recently edited copy's first. One that already holds the other (an earlier merge) is kept as it is.
-  const [a, b] = [newer.note?.trim(), older.note?.trim()];
-  if (!here.edited?.note && !file.edited?.note && a && b) out.note = a.includes(b) ? a : b.includes(a) ? b : `${a}\n\n— also noted —\n${b}`;
+  // An old backup dates the title, not its note. Keep distinct text when either note's edit is uncertain.
+  const [a, b] = [here, file].sort((x, y) => (y.edited?.note ?? y.updatedAt).localeCompare(x.edited?.note ?? x.updatedAt)
+    || (y.note ?? '').localeCompare(x.note ?? ''));
+  if ((!a.edited?.note || !b.edited?.note) && a.note?.trim()) {
+    const separator = '\n\n— also noted —\n';
+    out.note = [...new Set([a.note, b.note].flatMap((note) => note?.trim() ? note.split(separator) : []))].join(separator);
+  }
   // What happened, rather than what you chose: known to one side is known. Scores were seen when they were first seen.
-  const choice = [here, file].filter((t) => t.chosenAt).sort((a, b) => a.chosenAt!.localeCompare(b.chosenAt!))[0];
+  const choice = [here, file].filter((t) => t.chosenAt).sort((a, b) => a.chosenAt!.localeCompare(b.chosenAt!) ||
+    Number(!!b.choiceScoresKept) - Number(!!a.choiceScoresKept))[0];
   if (choice) {
     out.chosenAt = choice.chosenAt;
     out.choiceScores = choice.choiceScores;
@@ -307,17 +318,18 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
     eps.set(e.id, row);
   }
   const seen = new Set(await db.seen.toCollection().primaryKeys());
+  const seenBefore = seen.size;
   const touched = new Set<string>();
   for (const m of file.seen as Seen[]) {
-    if (seen.has(m.episodeId) || !keep(m, m.seenAt) || blocked(`seen:${m.episodeId}`, m.seenAt)) continue;
+    if (!keep(m, m.seenAt) || blocked(`seen:${m.episodeId}`, m.seenAt)) continue;
     if (eps.has(m.episodeId) && eps.get(m.episodeId)?.titleId !== m.titleId) {
       r.misfit++;
       continue;
     }
+    if (seen.has(m.episodeId)) continue;
     await db.seen.put(m);
     seen.add(m.episodeId);
     touched.add(m.titleId);
-    r.marks++;
   }
 
   const links = new Map((await db.links.toArray()).map((l) => [l.id, l]));
@@ -374,6 +386,7 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
     if (t?.status === 'want' && !t.edited?.status && [...eps.values()].some((e) => e.titleId === id && !e.missingSince && seen.has(e.id))) await db.titles.update(id, { status: 'watching' });
     await reconcile(id, false);
   }
+  if (touched.size) r.marks = Math.max(0, await db.seen.count() - seenBefore);
   return r;
 }
 
@@ -400,20 +413,25 @@ function hash(s: string) {
 }
 
 /**
- * A fingerprint of what you have recorded yourself. What the background changes (schedules, details, a status the
- * schedule implies, a mark moving to an episode's new id, the time a link was last opened) is left out, so only
- * something you did makes it differ. Edit times, not clocks, are compared, so a file from a device whose clock is
- * ahead changes nothing.
+ * Compare recorded values as well as edit stamps. Resolve episode marks by the same details used when an ID moves.
  */
 async function yours(): Promise<number> {
+  const episodes = new Map((await db.episodes.toArray()).map((e) => [e.id, e]));
+  const identity = (id: number) => {
+    const e = episodes.get(id);
+    return e?.airdate ? canon([e.titleId, e.season, e.number, e.airdate, e.name]) : String(id);
+  };
+  const marks = await db.seen.toArray();
+  const marked = new Set(marks.map((m) => identity(m.episodeId)));
   const rows = [
-    (await db.titles.toArray()).map((t) => [t.id, t.updatedAt, t.edited ?? {}]),
-    (await db.seen.toArray()).map((m) => [m.titleId, m.seenAt, !!m.bulk]),
+    (await db.titles.toArray()).map(recordedTitle),
+    marks.map((m) => [m.titleId, identity(m.episodeId), m.seenAt, !!m.bulk]),
+    (await db.removed.toArray()).filter((r) => !r.key.startsWith('seen:') || !marked.has(identity(Number(r.key.slice(5))))),
     await db.watches.toArray(),
     (await db.links.toArray()).map(({ usedAt: _, ...l }) => l),
     await db.dismissed.toArray(),
   ].map((list) => list.map(canon).sort());
-  const settings = (await db.settings.bulkGet(USER_SETTINGS)).map((x) => x?.value ?? null);
+  const settings = (await db.settings.bulkGet([...USER_SETTINGS, 'scoresSeen'])).map((x) => x?.value ?? null);
   return hash(canon([...rows, settings]));
 }
 
@@ -454,10 +472,10 @@ export async function undoInfo(): Promise<{ at: string; kind: 'restore' | 'undo'
  * Put back what was here before the last restore. Nothing is thrown away: what is here now (the
  * restore, and anything changed since) is kept aside in turn, so the undo itself can be undone.
  */
-export async function undoRestore(): Promise<boolean> {
+export async function undoRestore(expected?: { at: string; kind: 'restore' | 'undo' }): Promise<boolean> {
   return db.transaction('rw', STORES.map((s) => db.table(s)), async () => {
     const v = (await db.settings.get(UNDO_KEY))?.value as Partial<UndoCopy> | undefined;
-    if (!v?.data) return false;
+    if (!v?.data || (expected && (v.at !== expected.at || (v.kind ?? 'restore') !== expected.kind))) return false;
     await restore({ app: 'parde', schemaVersion: SCHEMA_VERSION, exportedAt: '', data: v.data }, 'replace', v.kind === 'undo' ? 'restore' : 'undo');
     return true;
   });

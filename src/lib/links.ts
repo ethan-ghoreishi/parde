@@ -42,9 +42,9 @@ export function hostOf(url: string): string {
 }
 
 /** Swap the host of a stored link when a site moves domain, keeping path and query exactly. */
-export function replaceHost(url: string, from: string, to: string): string {
-  return url.replace(/^(https?:\/\/)(www\.)?([^/:?#]+)/i, (all, scheme: string, www: string | undefined, host: string) =>
-    host.toLowerCase() === from.toLowerCase() ? `${scheme}${www ?? ''}${to}` : all,
+export function replaceHost(url: string, from: string, to: string, protocol?: string): string {
+  return url.replace(/^(https?):\/\/(?:www\.)?([^/:?#]+)/i, (all, scheme: string, host: string) =>
+    host.toLowerCase() === from.toLowerCase() ? `${protocol ?? scheme}://${to}` : all,
   );
 }
 
@@ -104,7 +104,7 @@ export function resolveLinks(links: Link[], season?: number, episode?: number): 
   const show: Resolved[] = [];
   for (const link of links) {
     const broken = link.broken || link.failedEpisodes?.includes(`${season}:${episode}`);
-    if (link.season === season && link.episode === episode) ep.push({ link, url: link.url, level: 'episode', broken });
+    if (link.season === season && link.episode === episode) ep.push({ link, url: expand(link.url, season, episode), level: 'episode', broken });
     else if (link.season === season && link.episode === undefined) se.push({ link, url: expand(link.url, season, episode), level: 'season', broken });
     else if (link.season === undefined && isPattern(link.url)) pat.push({ link, url: expand(link.url, season, episode), level: 'show', broken });
     else if (link.season === undefined) show.push({ link, url: link.url, level: 'show', broken });
@@ -112,11 +112,10 @@ export function resolveLinks(links: Link[], season?: number, episode?: number): 
   return [...ep.sort(order), ...se.sort(order), ...pat.sort(order), ...show.sort(order)];
 }
 
-/** Opens the episode itself (its own link, its season's, or a pattern), not just the series' page */
-export const opensEpisode = (r: Resolved) => r.level === 'episode' || r.level === 'season' || isPattern(r.link.url);
-
-/** What a Watch button says: a plain link for the whole series opens the series, not the episode. */
-export const watchText = (r: Resolved) => `${r.level === 'show' && !opensEpisode(r) ? 'Series page on' : 'Watch on'} ${r.link.label || hostOf(r.url)} ↗`;
+export const watchText = (r: Resolved) => {
+  const page = isPattern(r.link.url) ? 'Watch on' : r.level === 'show' ? 'Series page on' : r.level === 'season' ? 'Season page on' : 'Watch on';
+  return `${page} ${r.link.label || hostOf(r.url)} ↗`;
+};
 
 /** Open an external source without giving it a handle on Parde or a referrer. */
 export function openExternal(url: string) {

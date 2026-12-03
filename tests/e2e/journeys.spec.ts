@@ -538,17 +538,67 @@ test('Undo on a shelf ends once the title holds something you did elsewhere', as
   const heat = page.locator('.tile', { hasText: 'Heat' });
   await page.goto('./#/discover?from=title:Q42&name=Collateral');
   await heat.click();
-  await panel.getByRole('button', { name: 'Want to watch' }).click();
+  await panel.getByRole('button', { name: 'Seen it, no rating' }).click();
   await expect(panel.getByRole('button', { name: 'Undo' })).toBeVisible();
   await panel.getByRole('link', { name: 'Open' }).click();
   await page.getByRole('button', { name: '+ Add source' }).click();
   await page.getByLabel('Link', { exact: true }).fill('https://example.org/heat');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.goBack();
-  await expect(heat).toContainText('On your list');
+  await expect(heat).toContainText('Seen');
   if (!(await panel.isVisible())) await heat.click();
-  await expect(panel).toContainText('On your list.');
+  await expect(panel).toContainText('Seen.');
   await expect(panel.getByRole('button', { name: 'Undo' })).toBeHidden(); // the source stays
+  await panel.getByRole('button', { name: '8', exact: true }).click();
+  await expect(panel).toContainText('Seen: 8/10.');
+  await expect(panel.getByRole('button', { name: 'Undo' })).toBeHidden();
+});
+
+test('Tonight recovers the exact episode, copies its search text, and saves a replacement', async ({ page, browserName }) => {
+  await page.context().route(/site-[ab]\.org/, (r) => r.fulfill({ body: '<title>test source</title>', contentType: 'text/html' }));
+  if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  else await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: () => Promise.reject(new DOMException('Blocked', 'NotAllowedError')) });
+    document.execCommand = () => false;
+  });
+  await page.goto('./#/settings');
+  await page.getByRole('textbox', { name: 'Site name' }).fill('Backup');
+  await page.getByRole('textbox', { name: 'Search or home page address' }).fill('site-b.org');
+  await page.getByRole('button', { name: 'Add site' }).click();
+  await expect(page.getByText('https://site-b.org')).toBeVisible();
+  await search(page, 'severance');
+  const hit = page.locator('li.hit', { hasText: 'Severance' });
+  await hit.getByRole('button', { name: 'Watching' }).click();
+  await hit.getByLabel('Where are you up to?').selectOption({ label: 'S01E01 · Good News About Hell' });
+  await page.keyboard.press('Escape');
+  await page.goto('./#/');
+  const card = page.locator('.continue li').filter({ hasText: 'Severance' });
+  await card.getByRole('button', { name: 'Add a source' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Severance S01E02' });
+  const saveSource = async (url: string) => {
+    await sheet.getByRole('textbox', { name: 'Link', exact: true }).fill(url);
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(sheet.getByRole('textbox', { name: 'Link', exact: true })).toBeHidden();
+  };
+  await sheet.getByRole('button', { name: '+ Add source' }).click();
+  await saveSource('https://site-a.org/watch');
+  await sheet.getByRole('button', { name: 'Close' }).first().click();
+  const [original] = await Promise.all([page.waitForEvent('popup'), card.getByRole('button', { name: /Watch on site-a.org/ }).click()]);
+  await original.close();
+  await card.getByRole('button', { name: 'Find another way' }).click();
+  const rescue = sheet.getByRole('group', { name: 'Find another way to watch' });
+  await expect(rescue).toContainText('site-a.org isn’t working for this episode');
+  const [backup] = await Promise.all([page.waitForEvent('popup'), rescue.getByRole('link', { name: /Open Backup/ }).click()]);
+  await expect.poll(() => backup.url()).toBe('https://site-b.org/');
+  await backup.close();
+  if (browserName === 'chromium') await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Severance S01E02');
+  else await expect(sheet.getByRole('textbox', { name: /Copy this into/ })).toHaveValue('Severance S01E02');
+  await saveSource('https://site-b.org/replacement');
+  await sheet.getByRole('button', { name: 'Close' }).first().click();
+  await expect(card.getByRole('button', { name: /Watch on site-b.org/ })).toBeVisible();
+  await card.getByRole('button', { name: 'Severance S01E02 seen' }).click();
+  await expect(card).toContainText('S01E03');
+  await expect(card.getByRole('button', { name: 'Add a source' })).toBeVisible();
 });
 
 test('a save that outlives its page does not bring the old shelf back', async ({ page }) => {

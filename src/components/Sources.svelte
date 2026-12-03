@@ -24,6 +24,8 @@
   const sites = live(() => () => getSetting<Site[]>('sites', DEFAULT_SITES), DEFAULT_SITES);
 
   let adding = $state(false);
+  let focusLink = true;
+  let manualCopy = $state('');
   let url = $state('');
   let label = $state('');
   let scope = $state<'episode' | 'season' | 'show'>('episode');
@@ -35,8 +37,8 @@
   const working = $derived(resolved.filter((r) => !r.broken));
   const broken = $derived(resolved.filter((r) => r.broken));
   /** The source you just said does not work; with none working at all, the first that does not. */
-  let failed = $state.raw<Link | null>(null);
-  const stuck = $derived(failed ?? (!working.length ? (broken[0]?.link ?? null) : null));
+  let failed = $state<string | null>(null);
+  const stuck = $derived(broken.find((r) => r.link.id === failed)?.link ?? (!working.length ? (broken[0]?.link ?? null) : null));
   let moving = $state(false);
   let newHost = $state('');
   const suggestion = $derived(isEpisode && scope === 'episode' ? suggestPattern(url.trim(), season!, episode!) : null);
@@ -49,7 +51,7 @@
   async function open(r: (typeof resolved)[number]) {
     if (isPattern(target(r))) return toast('This is a pattern for every episode: open it from an episode below.', 'error');
     if (!openExternal(target(r))) return toast('This link is not a valid web address. Edit it.', 'error');
-    await editLink(r.link.id, { usedAt: now() });
+    await editLink(r.link.id, { usedAt: now() }).catch((e) => toast(errorText(e), 'error'));
   }
 
   async function save(asPattern = false) {
@@ -59,6 +61,7 @@
       await addLink(title.id, raw, s, label);
       url = '';
       label = '';
+      manualCopy = '';
       adding = false;
       toast(asPattern ? 'Pattern saved: every episode now has this source' : 'Source saved');
     } catch (e) {
@@ -77,12 +80,12 @@
 
   async function markBroken(l: Link, on: boolean) {
     try {
-      await markSource(l.id, on, season, episode);
+      await markSource(l, on, season, episode);
     } catch (e) {
       toast(errorText(e), 'error');
       return;
     }
-    failed = on ? l : null;
+    failed = on ? l.id : null;
     moving = false;
   }
 
@@ -102,8 +105,16 @@
 
   /** A home page cannot be told what to search for: the title goes on the clipboard, to paste into its search. */
   function find(s: Site) {
-    if (!searches(s)) copy(title.name, `Copied “${title.name}”: paste it into ${s.name}'s search`);
+    const ep = isEpisode ? { season: season!, number: episode! } : next;
+    const query = ep ? `${title.name} ${code(ep)}` : title.name;
+    if (!searches(s)) void copy(query, `Copied “${query}” for ${s.name}`, () => (manualCopy = query));
+    focusLink = false;
     adding = true; // ready for the page you find there
+  }
+
+  function add() {
+    focusLink = true;
+    adding = true;
   }
 
   async function remove(l: Link) {
@@ -113,14 +124,20 @@
   /** A search site can place the episode too, with the same {s}/{e} marks as a source. */
   const siteHref = (s: Site) => {
     const u = siteUrl(s, title.name);
-    return isPattern(u) ? expand(u, season ?? next?.season ?? 1, episode ?? next?.number ?? 1) : u;
+    const sNo = season ?? next?.season;
+    const eNo = episode ?? next?.number;
+    return isPattern(u) ? sNo !== undefined && eNo !== undefined ? expand(u, sNo, eNo) : undefined : u;
   };
+  const destinations = $derived(sites.value.filter(validSite).flatMap((site) => {
+    const href = siteHref(site);
+    return href ? [{ site, href }] : [];
+  }));
 </script>
 
 <section class="sources" aria-label={heading}>
   <div class="spread">
     <h3>{heading}</h3>
-    {#if !adding}<button class="small" onclick={() => (adding = true)}>+ Add source</button>{/if}
+    {#if !adding}<button class="small" onclick={add}>+ Add source</button>{/if}
   </div>
 
   {#if working.length}
@@ -157,7 +174,7 @@
       <div class="row">
         {#if other}<button class="small primary wrap" onclick={() => open(other)}>Try {other.link.label || hostOf(other.url)} ↗</button>{/if}
         {@render findOn()}
-        <button class="small" onclick={() => (adding = true)}>Paste a page you found</button>
+        <button class="small" onclick={add}>Paste a page you found</button>
       </div>
       {#if moving}
         <form class="row" onsubmit={(e) => { e.preventDefault(); move(); }}>
@@ -174,8 +191,12 @@
 
   {#if adding}
     <form class="add card" onsubmit={(e) => { e.preventDefault(); save(); }}>
+      {#if manualCopy}
+        <label for="copy-{uidp}">Copy this into the backup site’s search</label>
+        <input id="copy-{uidp}" type="text" readonly value={manualCopy} onclick={(e) => e.currentTarget.select()} />
+      {/if}
       <label for="src-url-{uidp}">Link</label>
-      <input id="src-url-{uidp}" type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={url} placeholder="https://…" autocomplete="off" required {@attach (el) => el.focus()} />
+      <input id="src-url-{uidp}" type="text" inputmode="url" autocapitalize="off" spellcheck="false" bind:value={url} placeholder="https://…" autocomplete="off" required {@attach (el) => { if (focusLink) el.focus(); }} />
       <label for="src-label-{uidp}" style="margin-top: 0.5rem">Name (optional)</label>
       <input id="src-label-{uidp}" type="text" bind:value={label} placeholder={url && cleanUrl(url) ? hostOf(cleanUrl(url)!) : 'e.g. Site name, 1080p'} />
       {#if isEpisode}
@@ -199,7 +220,7 @@
       {/if}
       <div class="row" style="margin-top: 0.75rem">
         <button class="primary small" type="submit" disabled={!cleanUrl(url)}>Save</button>
-        <button class="small ghost" type="button" onclick={() => (adding = false)}>Cancel</button>
+        <button class="small ghost" type="button" onclick={() => { adding = false; manualCopy = ''; }}>Cancel</button>
         {#if url && !cleanUrl(url)}<span class="small" role="alert" style="color: var(--danger)">Needs a full web address</span>{/if}
       </div>
     </form>
@@ -208,8 +229,8 @@
   {#if !stuck || adding}
     <div class="find row small">
       <span class="muted">Find on</span>
-      {#each sites.value.filter(validSite) as s}
-        <a href={siteHref(s)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(s)}>{s.name} ↗</a>
+      {#each destinations as { site, href }}
+        <a href={href} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(site)}>{site.name} ↗</a>
       {/each}
       <a href="#/settings" class="muted">edit sites</a>
     </div>
@@ -217,8 +238,8 @@
 </section>
 
 {#snippet findOn()}
-  {#each sites.value.filter(validSite) as s}
-    <a class="btn small" href={siteHref(s)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(s)}>{searches(s) ? 'Search' : 'Open'} {s.name} ↗</a>
+  {#each destinations as { site, href }}
+    <a class="btn small wrap" href={href} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick={() => find(site)}>{searches(site) ? 'Search' : 'Open'} {site.name} ↗</a>
   {/each}
 {/snippet}
 

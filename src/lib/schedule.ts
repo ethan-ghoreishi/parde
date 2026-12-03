@@ -54,8 +54,11 @@ export function completeSchedule(t: Pick<Title, 'showStatus' | 'episodeOrders'>,
   if (t.showStatus !== 'Ended' || !dated.length || dated.some((e) => !isAired(e))) return false;
   const orders = t.episodeOrders ?? [];
   const last = Math.max(...listed.map((e) => e.season));
-  const inSeason = (n: number) => listed.filter((e) => e.season === n).length;
-  return orders.length === last && orders.every((n, i) => n === inSeason(i + 1));
+  return orders.length === last && orders.every((n, i) => {
+    const season = listed.filter((e) => e.season === i + 1);
+    const numbers = new Set(season.map((e) => e.number));
+    return season.length === n && numbers.size === n && [...numbers].every((number) => Number.isInteger(number) && number >= 1 && number <= n);
+  });
 }
 
 /**
@@ -78,6 +81,9 @@ export interface Progress {
   /** Out, unseen, and no longer in TVmaze's list: cannot be "next", but the series may not be over either */
   unlisted: number;
 }
+
+export const canConfirmFinish = (t: Pick<Title, 'status' | 'showStatus'>, p: Progress) =>
+  (t.status === 'watching' || t.status === 'paused') && t.showStatus === 'Ended' && !!p.lastSeen && !p.next && !p.unlisted;
 
 /** Worth showing: in TVmaze's list, or one you have seen. */
 export const isListed = (e: Pick<Episode, 'id' | 'missingSince'>, seen: Set<number>) => !e.missingSince || seen.has(e.id);

@@ -2,7 +2,6 @@ import type { Episode, Title } from './db';
 import { code, type Progress } from './schedule';
 import { EXPECTATIONS, scoreText, makerAffinity, rated, mean, beforeWatching } from './taste';
 
-/** Reflection questions that work for almost anything; three are offered per title. */
 /**
  * Something to talk about after an evening's watching, not homework: one at a time, with another on request.
  * `mid` ones are for a series you are partway through, `end` ones wait until you have seen it all; none says

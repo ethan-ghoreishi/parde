@@ -42,7 +42,6 @@
 
   /** A few titles are a clue, however neat they look. */
   const early = (n: number) => (n < 4 ? ', an early sign' : '');
-  // A coefficient is described only when it is more than chance for this many titles.
   const describeR = (x: number, n: number) => (!reliable(x, n) ? 'has no clear link yet with' : x > 0 ? 'goes with' : 'runs against');
   const ratedN = $derived(r.length);
   const withMakers = $derived(r.filter((t) => t.people.some((p) => p.role !== 'cast' && p.role !== 'composer')).length);
@@ -75,7 +74,7 @@
   const pending = $derived(
     [
       instinct.n < 4 && `trailer instinct, after ${4 - instinct.n} more title${4 - instinct.n > 1 ? 's' : ''} with a “how keen” from before watching and a rating${instinct.uncounted ? ` (${instinct.uncounted} cannot be shown to come first)` : ''}`,
-      !showScores && 'how scores sway you, as you rate films and choose in Discover',
+      !showScores && 'how your ratings and Discover choices line up with published scores',
       !makers.length && 'people you trust, once you rate two titles by the same director or writer',
       !themesA.length && 'recurring themes, once three rated titles share one',
     ].filter((x): x is string => !!x),

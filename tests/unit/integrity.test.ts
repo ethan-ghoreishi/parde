@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Dexie from 'dexie';
 import { db, PardeDB, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore } from '../../src/lib/backup';
-import { addFilm, addLink, deleteWatch, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, update } from '../../src/lib/actions';
+import { addFilm, addLink, deleteWatch, editLink, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, titleHolding, update } from '../../src/lib/actions';
 import { completeSchedule, progress } from '../../src/lib/schedule';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
@@ -34,6 +34,15 @@ beforeEach(async () => {
   await Promise.all(db.tables.map((t) => t.clear()));
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('a stale Discover undo cannot remove an edited source with the same record count', async () => {
+  await db.titles.add(T('wd:Q1'));
+  const source = await addLink('wd:Q1', 'https://example.org/film');
+  const expected = await titleHolding('wd:Q1');
+  await editLink(source.id, { label: 'New name' });
+  await expect(removeTitle('wd:Q1', expected)).rejects.toThrow('Your work was kept');
+  expect(await db.links.get(source.id)).toMatchObject({ label: 'New name' });
+});
 
 describe('an uncertain reply from TVmaze destroys nothing', () => {
   beforeEach(async () => {
@@ -122,7 +131,8 @@ describe('what you decided stays decided', () => {
   beforeEach(async () => {
     await db.titles.add(show({ showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [2] }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2)]);
-    await seenAllAired('tvm:7');
+    await setSeen(E(1, 1), true);
+    await setSeen(E(2, 2), true);
   });
   it('a background refresh does not turn a chosen rewatch back into finished', async () => {
     for (const s of ['want', 'watching'] as const) {
@@ -251,8 +261,7 @@ describe('backups', () => {
   it('merge respects a rating you cleared, a title you removed and an episode you unmarked', async () => {
     await db.titles.bulkAdd([T('wd:Q1', { rating: 9 }), T('wd:Q2'), show()]);
     await db.episodes.bulkAdd([E(1, 1), E(2, 2)]);
-    await setSeen(E(1, 1), true);
-    await setSeen(E(2, 2), true);
+    await seenAllAired('tvm:7');
     const old = parseBackup(JSON.stringify(await buildBackup()));
     if (!old.ok) throw new Error();
     await update('wd:Q1', { rating: undefined });
@@ -274,8 +283,8 @@ describe('backups', () => {
     expect(await get('wd:Q1')).not.toHaveProperty('expectedAt');
     expect((await get('wd:Q1')).expectation).toBeUndefined();
   });
-  it('applies the newest note once and keeps the prior one in restore undo', async () => {
-    await db.titles.add(T('wd:Q1', { note: 'mine', updatedAt: '2026-01-02T00:00:00Z' }));
+  it('applies the newest dated note once and keeps the prior one in restore undo', async () => {
+    await db.titles.add(T('wd:Q1', { note: 'mine', updatedAt: '2026-01-02T00:00:00Z', edited: { note: '2026-01-02T00:00:00Z' } }));
     const incoming = parsed({ titles: [T('wd:Q1', { note: 'theirs', updatedAt: '2026-02-02T00:00:00Z', edited: { note: '2026-02-02T00:00:00Z' } })] }).backup;
     expect((await restore(incoming, 'merge')).updated).toBe(1);
     expect((await get('wd:Q1')).note).toBe('theirs');
@@ -387,7 +396,8 @@ describe('whether a list reaches the end of a series', () => {
   it('an episode that never got a date (Firefly) can be ticked, and is not waited for', async () => {
     await db.titles.add(show({ showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [3] }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3, { airdate: '' })]);
-    await seenAllAired('tvm:7');
+    await setSeen(E(1, 1), true);
+    await setSeen(E(2, 2), true);
     expect((await get()).status).toBe('watched');
     expect(await db.seen.toCollection().primaryKeys()).toEqual([1, 2]);
     await setSeen(E(3, 3, { airdate: '' }), true);
@@ -594,6 +604,17 @@ describe('upgrading the stored collection', () => {
 });
 
 describe('undoing restores', () => {
+  it('keeps a revision when its value changed using the same timestamp', async () => {
+    const at = new Date().toISOString();
+    await db.titles.add(T('wd:Q1'));
+    await restore(parsed({ titles: [T('wd:Q2', { rating: 5, updatedAt: at, edited: { rating: at } })] }).backup, 'replace');
+    await db.titles.update('wd:Q2', { rating: 8 });
+    await restore(parsed({ titles: [T('wd:Q3')] }).backup, 'replace');
+    await undoRestore();
+    expect((await get('wd:Q2')).rating).toBe(8);
+    await undoRestore();
+    expect(await db.titles.toCollection().primaryKeys()).toEqual(['wd:Q3']);
+  });
   it('the wrong file replaced, then another merged in: undo still returns your own collection', async () => {
     await db.titles.add(T('wd:Q1', { rating: 10 }));
     await restore(parsed({ titles: [T('wd:Q2')] }).backup, 'replace');
@@ -704,7 +725,12 @@ describe('one rule for what can be marked, and for finishing', () => {
     await setSeen(E(2, 2), true);
     expect((await get()).status).toBe('watching');
     const last = (await db.seen.get(2))!.seenAt;
-    const undo = await setStatus(await get(), 'watched');
+    const later = E(3, 3);
+    await db.episodes.add(later);
+    await expect(setStatus(await get(), 'watched', 2)).rejects.toThrow('schedule or progress changed');
+    expect(await db.seen.get(3)).toBeUndefined();
+    await db.episodes.delete(3);
+    const undo = await setStatus(await get(), 'watched', 2);
     expect(await get()).toMatchObject({ status: 'watched', finishedAt: last });
     await undo();
     expect(await get()).toMatchObject({ status: 'watching' });
@@ -724,6 +750,15 @@ describe('an episode listed again under a new id', () => {
     expect(await db.seen.toCollection().primaryKeys()).toEqual([11]);
     await restore(old, 'merge');
     expect(await db.seen.toCollection().primaryKeys()).toEqual([11]);
+  });
+  it('can undo a mark after the episode got a new ID and keep the old ID gone', async () => {
+    const undo = await setSeen(E(1, 1), true);
+    const old = await buildBackup();
+    await refreshWith(reply([raw(11, 1), raw(2, 2)]));
+    await undo();
+    expect(await db.seen.count()).toBe(0);
+    await restore(old, 'merge');
+    expect(await db.seen.count()).toBe(0);
   });
   it('a later unmark of the new one stands, and leaves no stray mark behind', async () => {
     await db.seen.put({ episodeId: 1, titleId: 'tvm:7', seenAt: '2026-01-01T00:00:00Z' });

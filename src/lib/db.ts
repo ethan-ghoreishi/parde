@@ -96,6 +96,12 @@ export interface Title {
   syncedAt?: string;
 }
 
+/** The collection state that a background metadata refresh must never stand in for. */
+export function recordedTitle(t: Title) {
+  return [t.id, t.addedAt, t.updatedAt, t.edited ?? {}, USER_FIELDS.map((field) => t[field]), t.expectedAt,
+    t.chosenAt, t.choiceScores, t.choiceScoresKept, t.firstWatchedAt, t.hindsight, t.scoresAt];
+}
+
 export interface Episode {
   /** TVmaze episode id */
   id: number;
@@ -156,6 +162,7 @@ export interface Dismissed {
   name?: string;
   year?: number;
   critics?: CriticScore[];
+  choiceScoresKept?: boolean;
   kind?: Kind;
   tvmaze?: number;
   scoresAt?: string;

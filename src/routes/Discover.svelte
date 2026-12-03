@@ -9,7 +9,7 @@
    * Added from a shelf on this visit: undone here only while it is that same record, holding just what was done to it
    * here (`holds`). A source, a viewing, an episode marked or an edit anywhere else is yours to keep, and ends the undo.
    */
-  const added = new SvelteMap<string, { at: string; passed?: D; holds: string }>();
+  const added = new SvelteMap<string, { passed?: D; holds: string }>();
   let lastKey = 'known';
   // Somewhere new each visit, and the same for as long as it lasts.
   let turn = Math.floor(Math.random() * 12);
@@ -29,7 +29,7 @@
   import { route, titleHref } from '../lib/router.svelte';
   import { filmMetas, posters, type Find, type Meta } from '../lib/api/wiki';
   import { findShow, showForImdb } from '../lib/api/tvmaze';
-  import { addFilm, addShow, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
+  import { storeFilm, storeShow, titleHolding, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
   import { KNOWN, REVISIT, SERIES, insight, lookUp, offer, premise, revisitCandidates, shelf, threadOf, threads, type Thread } from '../lib/discover';
   import { toast, undoable, errorText, ui } from '../lib/ui.svelte';
   import { runtime } from '../lib/format';
@@ -40,19 +40,13 @@
   import ProgressPicker from '../components/ProgressPicker.svelte';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
 
-  /** A title's last edit and how many marks, sources and viewings it has. */
-  const holding = async (id: string) => {
-    const t = await db.titles.get(id);
-    const n = (table: typeof db.seen | typeof db.links | typeof db.watches) => table.where('titleId').equals(id).count();
-    return t ? `${t.updatedAt}|${await n(db.seen)}|${await n(db.links)}|${await n(db.watches)}` : '';
-  };
   const data = live(
     () => {
       const ids = [...added.keys()];
       return async () => ({
         titles: await db.titles.toArray(),
         dismissed: (await db.dismissed.toArray()).sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')),
-        holds: new Map(await Promise.all(ids.map(async (id) => [id, await holding(id)] as const))),
+        holds: new Map(await Promise.all(ids.map(async (id) => [id, await titleHolding(id)] as const))),
       });
     },
     { titles: [] as Title[], dismissed: [] as D[], holds: new Map<string, string>() },
@@ -213,10 +207,6 @@
     busy[f.qid] = true;
     try {
       await run();
-      // What the shelf just did is part of what Undo takes back.
-      const own = ownOf(f);
-      const was = own && added.get(own.id);
-      if (was) added.set(own.id, { ...was, holds: await holding(own.id) });
     } catch (e) {
       toast(`Not saved: ${errorText(e)}`, 'error');
     } finally {
@@ -226,22 +216,20 @@
   }
 
   async function add(f: Find, patch: Partial<Title>, progress?: 'all') {
-    const before = now();
     const passed = data.value.dismissed.find((d) => d.qid === f.qid);
-    let id: string;
+    let result: { id: string; added: boolean; holds?: string };
+    const m = metas.get(f.qid);
     if (f.kind === 'film') {
-      id = await addFilm(f.qid, patch, metas.get(f.qid) ?? {
+      result = await storeFilm(f.qid, m ?? {
         qid: f.qid, name: f.name, year: f.year, wiki: f.wiki, poster: f.wiki && pics[f.wiki], kind: 'film', genres: [], people: [], countries: [], languages: [], subjects: [], critics: [],
-      }, !metas.has(f.qid));
+      }, m ? patch : { ...patch, enrichedAt: undefined });
     } else {
-      const m = metas.get(f.qid);
       const tvm = f.tvmaze ?? (m?.imdb ? await showForImdb(m.imdb) : await findShow(f.name, f.year));
       if (!tvm) throw new Error(`${f.name} cannot be matched for certain. Use Add to choose the series.`);
-      id = await addShow(tvm, { ...patch, qid: f.qid }, progress);
+      result = await storeShow(tvm, { ...patch, qid: f.qid }, progress);
     }
-    const t = await db.titles.get(id);
-    if (!t || t.addedAt < before) throw new Error(`${f.name} is already in your library.`);
-    added.set(id, { at: t.addedAt, passed, holds: await holding(id) });
+    if (!result.added) throw new Error(`${f.name} is already in your library.`);
+    if (result.holds) added.set(result.id, { passed, holds: result.holds });
   }
 
   const seen = (f: Find, rating?: number) =>
@@ -257,25 +245,32 @@
   const opened = async (f: Find) => (await getSetting<Record<string, string>>('scoresSeen', {}))[f.qid] ?? (await db.dismissed.get(f.qid))?.scoresAt;
   const want = (f: Find) => act(f, async () => add(f, { status: 'want', chosenAt: now(), choiceScores: metas.get(f.qid)?.critics ?? [], choiceScoresKept: true, scoresAt: await opened(f) }));
   const pass = (f: Find) => act(f, async () =>
-    dismissTitle({ qid: f.qid, name: f.name, kind: f.kind, year: f.year, tvmaze: f.tvmaze, at: now(), critics: metas.get(f.qid)?.critics ?? [], scoresAt: await opened(f) }),
+    dismissTitle({ qid: f.qid, name: f.name, kind: f.kind, year: f.year, tvmaze: f.tvmaze, at: now(), critics: metas.get(f.qid)?.critics ?? [], choiceScoresKept: true, scoresAt: await opened(f) }),
   );
 
   /** Still the record added here, holding only what the shelf did: not one a restore or another page put in its place. */
   const canUndo = (own: Title) => {
     const a = added.get(own.id);
-    return !!a && a.at === own.addedAt && a.holds === data.value.holds.get(own.id);
+    return !!a && a.holds === data.value.holds.get(own.id);
   };
   const undo = (f: Find) =>
     act(f, async () => {
       const own = ownOf(f);
       if (!own) return clearDismissal(f.qid);
-      const passed = added.get(own.id)?.passed;
-      const back = await removeTitle(own.id);
+      const choice = added.get(own.id);
+      if (!choice) return;
       added.delete(own.id);
-      if (passed) await dismissTitle(passed); // it was passed on before: so it is again
+      const tables = [db.titles, db.episodes, db.seen, db.watches, db.links, db.removed, db.dismissed];
+      const back = await db.transaction('rw', tables, async () => {
+        const restoreTitle = await removeTitle(own.id, choice.holds);
+        if (choice.passed) await dismissTitle(choice.passed);
+        return restoreTitle;
+      });
       undoable(`${f.name} taken out again`, async () => {
-        if (passed) await clearDismissal(f.qid);
-        await back();
+        await db.transaction('rw', tables, async () => {
+          await back();
+          if (choice.passed && await db.titles.get(own.id)) await clearDismissal(f.qid);
+        });
       });
     });
 
@@ -330,8 +325,9 @@
 </div>
 
 <div class="row how">
-  {#if thread?.key !== KNOWN.key}<a class="chip" href="#/discover?from=known">{KNOWN.label}</a>{:else}<a class="chip" href={link(SERIES)}>Series only</a>{/if}
-  {#if revisit && backTo}<a class="chip" href={link(backTo)}>← Back to {backTo.label}</a>{/if}
+  {#if revisit && backTo}<a class="chip" href={link(backTo)}>← Back to {backTo.label}</a>
+  {:else if thread?.key !== KNOWN.key}<a class="chip" href="#/discover?from=known">{KNOWN.label}</a>
+  {:else}<a class="chip" href={link(SERIES)}>Series only</a>{/if}
   {#if reconsider.length && !revisit}<a class="chip" href="#/discover?from=revisit">Second look</a>{/if}
   <button class="chip" onclick={() => document.getElementById('ways')?.focus()}>Other ways in ↓</button>
 </div>
@@ -401,7 +397,7 @@
                 <p class="label">{own.rating ? 'Change your rating' : 'How was it?'} {#if !own.rating}<span class="muted">(optional)</span>{/if}</p>
                 <Scale max={10} value={own.rating} onpick={(v) => seen(f, v)} name="Your rating of {f.name}" />
               </div>
-              {#if own.kind === 'show'}<ProgressPicker titleId={own.id} label="Seen up to" />{/if}
+              {#if own.kind === 'show'}<ProgressPicker titleId={own.id} label="Seen up to" offerFinish />{/if}
             {/if}
             <div class="row">
               {#if own.status !== 'want' && own.qid && (own.rating ?? 0) >= 7}<a class="btn small" href={link({ key: `title:${own.qid}`, label: own.name })}>More like this</a>{/if}
@@ -462,6 +458,7 @@
   .top p { margin: 0; }
   #ways { scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
   .how { margin: 0.6rem 0 0.9rem; }
+  .how a { white-space: normal; overflow-wrap: anywhere; }
   /* Each tile has room for its outline; pull that back so posters line up with the page. */
   .shelf { list-style: none; padding: 0; margin: 0 -6px; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-flow: dense; gap: 0.75rem 0.4rem; }
   @media (max-width: 900px) { .shelf { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -481,6 +478,7 @@
   .panel p { margin-bottom: 0; }
   .label { font-size: 0.9rem; margin: 0 0 0.35rem !important; }
   .seen-it .row { margin-top: 0.5rem; }
+  .seen-it button { border-color: var(--field); }
   .done { background: var(--surface-2); border-radius: 10px; padding: 0.6rem 0.8rem; }
   .after { display: grid; gap: 0.6rem; margin-top: 1.25rem; }
   .after p { margin: 0; }

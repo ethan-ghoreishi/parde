@@ -61,18 +61,12 @@ export function scoreText(c: CriticScore): string {
 /** The scores as they stood at the choice, only where they were saved with it: later ones are not evidence of it. */
 const atChoice = (t: Title) => (t.choiceScoresKept ? t.choiceScores : undefined);
 
-/**
- * Since when choices are compared: the first save that kept its scores. Passes kept theirs earlier, but counting
- * those alone would weigh the table towards passing, so a pass counts from the same moment.
- */
-const keptSince = (titles: Title[]) => titles.flatMap((t) => (t.choiceScoresKept && t.chosenAt ? [t.chosenAt] : [])).sort()[0];
-const counted = (d: Dismissed, since: string | undefined) => !!since && !!d.at && d.at >= since;
+const counted = (d: Dismissed) => !!d.at && d.choiceScoresKept === true;
 
 /** Discover choices left out of the comparisons: their scores at the time are not known for certain. */
 export function uncountedChoices(titles: Title[], dismissed: Dismissed[]) {
-  const since = keptSince(titles);
   const wanted = new Set(titles.map((t) => t.qid));
-  return titles.filter((t) => t.chosenAt && !t.choiceScoresKept).length + dismissed.filter((d) => !wanted.has(d.qid) && d.critics?.length && !counted(d, since)).length;
+  return titles.filter((t) => t.chosenAt && !t.choiceScoresKept).length + dismissed.filter((d) => !wanted.has(d.qid) && d.critics?.length && !counted(d)).length;
 }
 
 export const tomatometer = (critics: CriticScore[] | undefined) => critics?.find((c) => c.source === 'Rotten Tomatoes')?.score;
@@ -209,7 +203,9 @@ export interface Gap {
 export const beforeWatching = (t: Title) => {
   const seen = [t.firstWatchedAt, t.finishedAt].filter((x) => !!x).sort()[0];
   if (!t.expectedAt || !seen || t.hindsight) return false;
-  return seen.length > 10 ? t.expectedAt < seen : dayKey(new Date(t.expectedAt)) <= seen;
+  if (seen.length > 10) return Date.parse(t.expectedAt) < Date.parse(seen);
+  const expectedDay = dayKey(new Date(t.expectedAt));
+  return expectedDay < seen || (expectedDay === seen && !!t.edited?.expectation);
 };
 
 /** Whether you said it before Parde had shown you its scores: undefined from before that was kept track of. */
@@ -297,8 +293,7 @@ export function scoreBands(titles: Title[], dismissed: Dismissed[]): Band[] {
   }
   // A title you passed over and then added anyway was wanted in the end: counted there, not twice.
   const wanted = new Set(titles.map((t) => t.qid));
-  const since = keptSince(titles);
-  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d, since)) choose(tomatometer(d.critics), false, d.at, d.scoresAt);
+  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d)) choose(tomatometer(d.critics), false, d.at, d.scoresAt);
   return bands.map(({ min: _, ...b }) => b);
 }
 
@@ -350,8 +345,7 @@ export function scoreRules(titles: Title[], dismissed: Dismissed[]): ScoreRule[]
   };
   for (const t of titles) choice(atChoice(t), t.year, true, t.chosenAt, t.scoresAt);
   const wanted = new Set(titles.map((t) => t.qid));
-  const since = keptSince(titles);
-  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d, since)) choice(d.critics, d.year, false, d.at, d.scoresAt);
+  for (const d of dismissed) if (!wanted.has(d.qid) && counted(d)) choice(d.critics, d.year, false, d.at, d.scoresAt);
   return rules;
 }
 

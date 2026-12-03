@@ -235,7 +235,7 @@ describe('skipped episodes', () => {
     await db.titles.add(T('tvm:1', { kind: 'show', showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [4], followed: true, status: 'watching' }));
     await db.episodes.bulkAdd([E(1, 1), E(2, 2), E(3, 3), E(4, 4)]);
   });
-  it('an unmarked earlier episode holds back neither Up next nor finishing', async () => {
+  it('an unmarked earlier episode does not hold back Up next, but prevents automatic finish', async () => {
     await db.seen.bulkPut([1, 3].map((episodeId) => ({ episodeId, titleId: 'tvm:1', seenAt: 'x' })));
     const { progress } = await import('../../src/lib/schedule');
     const p = progress(await db.episodes.toArray(), new Set([1, 3]));
@@ -243,11 +243,12 @@ describe('skipped episodes', () => {
     expect(p.skipped).toBe(1);
     expect(p.unseenAired).toBe(1);
     await setSeen(E(4, 4), true);
-    expect((await db.titles.get('tvm:1'))?.status).toBe('watched');
+    expect((await db.titles.get('tvm:1'))?.status).toBe('watching');
     await setSeen(E(2, 2), true);
     expect((await db.titles.get('tvm:1'))?.status).toBe('watched');
   });
   it('ticking the last episode by mistake and unticking it leaves no finish date behind', async () => {
+    await seenUpTo(E(3, 3));
     await setSeen(E(4, 4), true);
     expect(await db.titles.get('tvm:1')).toMatchObject({ status: 'watched', finishedAt: expect.any(String) });
     await setSeen(E(4, 4), false);
@@ -378,7 +379,7 @@ describe('links', () => {
     expect(movedText(moved)).toBe('2 saved links and 1 search site now point to new.se');
     expect(movedText({ n: 1, sites: 0, to: 'x.org' })).toBe('1 saved link now points to x.org');
     const urls = (await db.links.toArray()).map((x) => x.url).sort();
-    expect(urls).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.new.se/{s}/{e}']);
+    expect(urls).toEqual(['https://new.se/a', 'https://new.se/{s}/{e}', 'https://other.to/a']);
     expect((await db.links.get(l.id))?.broken).toBe(false);
     expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://new.se/search?k={q}');
     await expect(moveDomain('old.to', 'not a domain')).rejects.toThrow();
@@ -387,10 +388,13 @@ describe('links', () => {
     // Undo puts back the old addresses and marks, except on a link you have changed since.
     const first = (await db.links.toArray()).find((x) => x.url === 'https://new.se/a')!;
     await editLink(first.id, { label: 'Mine now' });
-    await moved.undo();
+    const extra = { name: 'Later', url: 'https://later.example' };
+    await setSetting('sites', [...await getSetting('sites', [] as typeof extra[]), extra]);
+    expect(await moved.undo()).toBe('2 restored. Later changes were kept.');
     expect((await db.links.toArray()).map((x) => x.url).sort()).toEqual(['https://new.se/a', 'https://other.to/a', 'https://www.old.to/{s}/{e}']);
     expect((await db.links.get(l.id))?.broken).toBe(true);
     expect((await getSetting<{ url: string }[]>('sites', []))[0].url).toBe('https://old.to/search?k={q}');
+    expect((await getSetting('sites', [] as typeof extra[])).at(-1)).toEqual(extra);
   });
 });
 

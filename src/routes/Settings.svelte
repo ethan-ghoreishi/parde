@@ -97,10 +97,11 @@
 
   async function apply(mode: 'merge' | 'replace') {
     if (!pending || restoring) return;
-    if (mode === 'replace' && !confirm(`Replace everything in this browser with ${pending.name}? What is here now is kept aside so you can undo this straight afterwards.`)) return;
+    const file = pending;
+    if (mode === 'replace' && !confirm(`Replace everything in this browser with ${file.name}? What is here now is kept aside so you can undo this straight afterwards.`)) return;
     restoring = true;
     try {
-      done = summary(await restore(pending.backup, mode), pending.problems.length);
+      done = summary(await restore(file.backup, mode), file.problems.length);
       forgetShelves();
       pending = null;
       toast(mode === 'merge' ? 'Merged' : 'Restored', 'ok', { label: 'Undo', run: () => undo(false) });
@@ -113,16 +114,20 @@
 
   /** Undo (or redo) the last restore. Nothing is lost either way: the other side is kept to switch back to. */
   async function undo(ask = true) {
-    const u = data.value.undo ?? (await undoInfo());
+    if (restoring) return;
+    const u = await undoInfo();
     if (!u) return toast('Nothing to undo');
     const what = u.kind === 'undo' ? 'the restored data' : 'what was here before the restore';
     if (ask && !confirm(`Put back ${what} (from ${ago(u.at)})? Anything changed since then is kept aside too, so you can switch back afterwards.`)) return;
+    restoring = true;
     try {
-      toast((await undoRestore()) ? `Put back ${what}` : 'Nothing to undo');
+      toast((await undoRestore(u)) ? `Put back ${what}` : 'The restore changed. Check the current backup action.');
       forgetShelves();
       done = '';
     } catch (e) {
       toast(`Nothing was changed: ${errorText(e)}`, 'error');
+    } finally {
+      restoring = false;
     }
   }
 
@@ -132,11 +137,18 @@
   async function addSite() {
     const s = newSite(siteName, siteUrlIn);
     if (!validSite(s)) return toast('Give it a name and a web address', 'error');
-    await setSetting('sites', [...data.value.sites, s]);
+    await db.transaction('rw', db.settings, async () => {
+      const list = await getSetting('sites', DEFAULT_SITES);
+      await setSetting('sites', [...list, s]);
+    });
     siteName = '';
     siteUrlIn = '';
   }
-  const removeSite = (i: number) => setSetting('sites', data.value.sites.filter((_, j) => j !== i));
+  const removeSite = (site: Site) => db.transaction('rw', db.settings, async () => {
+    const list = await getSetting('sites', DEFAULT_SITES);
+    const i = list.findIndex((s) => s.name === site.name && s.url === site.url);
+    if (i >= 0) await setSetting('sites', list.toSpliced(i, 1));
+  });
 
   // ----- Hosts -----
   const hosts = $derived(
@@ -176,7 +188,7 @@
   </p>
   <div class="row">
     <button class="primary" onclick={exportNow}>Save a backup</button>
-    <label class="btn file">Restore from file…<input type="file" accept="application/json,.json" onchange={pick} /></label>
+    <label class="btn file">Restore from file…<input type="file" accept="application/json,.json" onchange={pick} disabled={restoring} /></label>
   </div>
   {#if importError}<p class="small" style="color: var(--danger)" role="alert">{importError}</p>{/if}
   {#if pending}
@@ -184,8 +196,8 @@
       <p class="small"><strong>{pending.name}</strong>{pending.backup.exportedAt ? `, made ${formatDay(pending.backup.exportedAt.slice(0, 10))}` : ''}: {pending.counts.titles} titles, {pending.counts.links} sources, {pending.counts.seen} episodes seen, {pending.counts.watches} viewings.</p>
       <div class="row">
         <button class="primary" disabled={restoring} onclick={() => apply('merge')}>Merge into this browser</button>
-        {#if !pending.problems.length}<button class="danger" onclick={() => apply('replace')}>Replace everything</button>{/if}
-        <button class="ghost" onclick={() => (pending = null)}>Cancel</button>
+        {#if !pending.problems.length}<button class="danger" disabled={restoring} onclick={() => apply('replace')}>Replace everything</button>{/if}
+        <button class="ghost" disabled={restoring} onclick={() => (pending = null)}>Cancel</button>
       </div>
       {#if pending.problems.length}
         <div class="small" role="alert">
@@ -229,8 +241,8 @@
   <p class="small muted">Your backups for when the usual site is down, shown as “Find on …” under every source list. Easiest: search the site for <strong>parde</strong> and paste the results page’s address; Parde puts each title where “parde” was. A plain home page works too: Parde copies the title for you to paste into its search.</p>
   <p class="small muted">Parde can’t check whether a site is up: browsers don’t let one site test another, and a page that loads may still not play. You’ll know when you open it; “Doesn’t work” remembers.</p>
   <ul class="list">
-    {#each data.value.sites as s, i}
-      <li class="spread"><span><strong>{s.name}</strong> <span class="small muted break">{s.url}</span></span><button class="small ghost danger" onclick={() => removeSite(i)} aria-label="Remove {s.name}">Remove</button></li>
+    {#each data.value.sites as s}
+      <li class="spread"><span><strong>{s.name}</strong> <span class="small muted break">{s.url}</span></span><button class="small ghost danger" onclick={() => removeSite(s)} aria-label="Remove {s.name}">Remove</button></li>
     {/each}
   </ul>
   <form class="row" onsubmit={(e) => { e.preventDefault(); addSite(); }}>
