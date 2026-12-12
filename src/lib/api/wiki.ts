@@ -546,3 +546,28 @@ export async function findPerson(name: string): Promise<PersonHit | undefined> {
   const { people } = await wdSearch(name);
   return people.find((p) => key(p.name) === key(name));
 }
+
+/** Links cited by this film's English article. Require both the catalogue identity and a recognisable review URL. */
+export async function filmReviews(t: Title, exclude?: string) {
+  if (t.kind !== 'film' || t.status !== 'watched' || !t.wiki || !t.year || !t.qid || t.id !== 'wd:' + t.qid) return [];
+  const slug = key(t.wiki.replace(/ \([^)]*film\)$/i, '').replace(/['’]/g, '')).replaceAll(' ', '-');
+  if (!/^[a-z0-9-]+$/.test(slug)) return [];
+  const data = await getJson<{ query?: { pages?: { pageprops?: { wikibase_item?: string }; extlinks?: { url: string }[] }[] } }>(
+    WP + '?' + qs({ action: 'query', format: 'json', formatversion: 2, origin: '*', titles: t.wiki,
+      prop: 'extlinks|pageprops', ppprop: 'wikibase_item', ellimit: 500 }),
+  );
+  const page = data.query?.pages?.[0];
+  if (page?.pageprops?.wikibase_item !== t.qid) return [];
+  const found = new Map<string, string>();
+  for (const { url } of page.extlinks ?? []) {
+    const target = url.replace(/^http:/, 'https:');
+    if (target === exclude) continue;
+    const review = target.match(/^https:\/\/www\.rogerebert\.com\/reviews\/(great-movie-)?([a-z0-9-]+?)(?:-(?:film-|movie-)?review)?-(\d{4})$/);
+    if (review && review[2] === slug && Math.abs(Number(review[3]) - t.year) <= 1)
+      found.set(review[1] ? 'Great Movies · RogerEbert.com' : 'RogerEbert.com', target);
+    const guardian = target.match(/^https:\/\/www\.theguardian\.com\/film\/(\d{4})\/[a-z]{3}\/\d{2}\/([a-z0-9-]+)$/);
+    if (guardian && (guardian[2] + '-').startsWith(slug + '-review-') && Math.abs(Number(guardian[1]) - t.year) <= 1)
+      found.set('The Guardian', target);
+  }
+  return [...found].map(([publication, url]) => ({ publication, url }));
+}

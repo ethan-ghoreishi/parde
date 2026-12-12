@@ -134,3 +134,37 @@ describe('search finds things to watch, not franchises', () => {
     expect(films.map((f) => f.qid)).toEqual(['Q2']);
   });
 });
+
+import { filmReviews } from '../../src/lib/api/wiki';
+import type { Title } from '../../src/lib/db';
+
+describe('published film reviews', () => {
+  after(() => vi.unstubAllGlobals());
+  const film = { id: 'wd:Q42198', qid: 'Q42198', kind: 'film', status: 'watched', wiki: 'Heat (1995 film)', year: 1995, note: 'private' } as Title;
+  const article = (qid = film.qid) => {
+    const extlinks = ['http://www.rogerebert.com/reviews/heat-1995', 'https://www.rogerebert.com/reviews/heat-1986',
+      'https://www.rogerebert.com/reviews/the-heat-1995', 'https://www.rogerebert.com.other.org/reviews/heat-1995',
+      'https://www.theguardian.com/film/1996/jan/07/heat-review-mann', 'https://www.theguardian.com/film/1996/jan/07/heat-wave-review',
+      'https://www.theguardian.com/film/1996/jan/07/heat-review?redirect=bad'].map(url => ({ url }));
+    const request = vi.fn(async (_url: string) => Response.json({ query: { pages: [{ pageprops: { wikibase_item: qid }, extlinks }] } }));
+    vi.stubGlobal('fetch', request);
+    return request;
+  };
+  it('keeps exact film, date and publisher matches only and never sends notes or history', async () => {
+    const request = article();
+    expect(await filmReviews(film)).toEqual([
+      { publication: 'RogerEbert.com', url: 'https://www.rogerebert.com/reviews/heat-1995' },
+      { publication: 'The Guardian', url: 'https://www.theguardian.com/film/1996/jan/07/heat-review-mann' },
+    ]);
+    expect(request.mock.calls[0][0]).not.toMatch(/private|watched|Q42198/);
+    expect(await filmReviews(film, 'https://www.rogerebert.com/reviews/heat-1995')).toHaveLength(1);
+    article('Q1');
+    expect(await filmReviews(film)).toEqual([]);
+  });
+  it('never queries a series or unfinished film', async () => {
+    const request = article();
+    await filmReviews({ ...film, status: 'watching' });
+    await filmReviews({ ...film, kind: 'show' });
+    expect(request).not.toHaveBeenCalled();
+  });
+});
