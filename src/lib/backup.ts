@@ -1,5 +1,6 @@
 import { db, now, recordedTitle, STORES, USER_FIELDS, type Dismissed, type Episode, type Link, type Removed, type Seen, type StoreName, type Title, type Watch } from './db';
 import { carryMarks, reconcile } from './actions';
+import { validDay } from './schedule';
 import { cleanUrl } from './links';
 
 export const SCHEMA_VERSION = 1;
@@ -34,7 +35,7 @@ const optNum = (v: unknown, lo: number, hi: number) => v === undefined || (isNum
 const optStr = (v: unknown) => v === undefined || typeof v === 'string';
 const optBool = (v: unknown) => v === undefined || typeof v === 'boolean';
 /** A real date, or date and time, in the form Parde writes. */
-const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) && !Number.isNaN(Date.parse(v));
+const isDate = (v: unknown): v is string => typeof v === 'string' && validDay(v.slice(0, 10)) && !Number.isNaN(Date.parse(v));
 const optDate = (v: unknown) => v === undefined || isDate(v);
 const optInt = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
 const isObj = (v: unknown): v is object => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -59,12 +60,25 @@ const META: Record<string, (v: unknown) => boolean> = {
 };
 const LISTS = ['genres', 'subjects', 'countries', 'languages'];
 
-const scores = (v: unknown) => Array.isArray(v) ? v.filter((c) => c && isStr(c.source) && isStr(c.value) && isNum(c.score) && c.score >= 0 && c.score <= 100 && optStr(c.asOf)) : [];
+function scores(v: unknown) {
+  const seen = new Set<string>();
+  return Array.isArray(v) ? v.filter((c) => {
+    if (!c || !isStr(c.source) || seen.has(c.source) || !isStr(c.value) || !isNum(c.score) || c.score < 0 || c.score > 100 || !optStr(c.asOf)) return false;
+    seen.add(c.source);
+    return true;
+  }) : [];
+}
 const titleId = (v: unknown): v is string => isStr(v) && /^(wd:Q\d+|tvm:\d+)$/.test(v);
 
 function cleanTitle(r: Rec): Rec {
   const out: Rec = { ...r };
   for (const [k, ok] of Object.entries(META)) if (out[k] !== undefined && !ok(out[k])) delete out[k];
+  // Restore lookup keys from the primary key, never from a contradictory metadata field.
+  if (out.kind === 'show') out.tvmaze = Number(String(out.id).slice(4));
+  else {
+    out.qid = String(out.id).slice(3);
+    delete out.tvmaze;
+  }
   for (const k of LISTS) out[k] = strs(out[k]) ? out[k] : [];
   out.people = Array.isArray(out.people)
     ? (out.people as Rec[]).filter((p) => p && isStr(p.name) && ROLES.includes(p.role as string) && (p.qid === undefined || META.qid(p.qid)))
@@ -96,11 +110,12 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
     key: 'id',
     clean: (r) => ({ ...r, name: typeof r.name === 'string' ? r.name : '', airtime: typeof r.airtime === 'string' ? r.airtime : '' }),
     check: (r) =>
-      !isNum(r.id) || !isStr(r.titleId) || !isNum(r.season) || !isNum(r.number) || typeof r.airdate !== 'string' || !optStr(r.airstamp) || !optStr(r.summary) || !optNum(r.runtime, 0, 1e4) || !optDate(r.missingSince)
+      !Number.isSafeInteger(r.id) || !isStr(r.titleId) || !Number.isSafeInteger(r.season) || !Number.isSafeInteger(r.number) ||
+      typeof r.airdate !== 'string' || (r.airdate !== '' && !validDay(r.airdate)) || !optDate(r.airstamp) || !optStr(r.summary) || !optNum(r.runtime, 0, 1e4) || !optDate(r.missingSince)
         ? 'bad episode'
         : null,
   },
-  seen: { key: 'episodeId', check: (r) => (!isNum(r.episodeId) || !isStr(r.titleId) || !isDate(r.seenAt) || !optBool(r.bulk) ? 'bad seen mark' : null) },
+  seen: { key: 'episodeId', check: (r) => (!Number.isSafeInteger(r.episodeId) || !isStr(r.titleId) || !isDate(r.seenAt) || !optBool(r.bulk) ? 'bad seen mark' : null) },
   watches: {
     key: 'id',
     check: (r) => (!isStr(r.id) || !isStr(r.titleId) || !isDate(r.date) || typeof r.together !== 'boolean' ? 'bad watch' : null),
@@ -121,6 +136,7 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
       !isStr(r.key) ? 'bad setting'
       : r.key === 'sites' && !(Array.isArray(r.value) && r.value.every((x: Rec) => x && typeof x.name === 'string' && typeof x.url === 'string' && cleanUrl(x.url.replaceAll('{q}', 'title')))) ? 'bad search sites'
       : ['partner', 'lastBackupAt', 'showsSyncedAt', 'filmsSyncedAt'].includes(r.key) && typeof r.value !== 'string' ? `bad ${r.key}`
+      : ['lastBackupAt', 'showsSyncedAt', 'filmsSyncedAt'].includes(String(r.key)) && r.value !== '' && !isDate(r.value) ? 'bad setting date'
       : r.key === 'shown' && !strs(r.value) ? 'bad shown list'
       : r.key === 'browsed' && !(isObj(r.value) && Object.values(r.value).every(strs)) ? 'bad browsing history'
       : r.key === 'scoresSeen' && !(isObj(r.value) && Object.values(r.value).every(isDate)) ? 'bad record of scores opened'
@@ -296,11 +312,20 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
 
   const here = new Map((await db.titles.toArray()).map((t) => [t.id, t]));
   const scheduled = new Set((await db.episodes.toArray()).filter((e) => !e.missingSince).map((e) => e.titleId));
+  // If our schedule wins, its sync stamp must win too. Otherwise a newer file can hide
+  // new episodes until the next full refresh while pretending they have already been fetched.
   const fileTitles = new Map((file.titles as Title[]).map((t) => [t.id, t]));
   for (const t of fileTitles.values()) {
     if (blocked(`title:${t.id}`, t.updatedAt)) continue; // also one you removed and added again: what went with it stays gone
     const mine = here.get(t.id);
     const next = mine ? mergeTitle(mine, t) : t;
+    if (mine?.kind === 'show' && scheduled.has(t.id)) {
+      for (const field of ['syncedAt', 'tvmUpdated', 'episodeOrders', 'endedOn', 'showStatus', 'network', 'webChannel', 'channelCountry'] as const) {
+        if (mine[field] === undefined) delete next[field];
+        else Object.assign(next, { [field]: mine[field] });
+      }
+      if ((t.tvmUpdated ?? 0) > (mine.tvmUpdated ?? 0)) delete next.tvmUpdated;
+    }
     if (!mine) r.added++;
     else if (JSON.stringify(sorted(next)) !== JSON.stringify(sorted(mine))) r.updated++;
     here.set(next.id, next);
@@ -310,14 +335,16 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
   const keep = (x: { titleId: string }, at = '') => !removed(`title:${x.titleId}`, fileTitles.get(x.titleId)?.updatedAt ?? at);
 
   const eps = new Map((await db.episodes.toArray()).map((e) => [e.id, e]));
+  const localMarks = new Map((await db.seen.toArray()).map((m) => [m.episodeId, m.titleId]));
   for (const e of file.episodes as Episode[]) {
     if (eps.has(e.id) || !keep(e)) continue;
+    if (localMarks.has(e.id) && localMarks.get(e.id) !== e.titleId) continue;
     // The schedule here is the fresher one: an episode only the file knows is set aside.
     const row = scheduled.has(e.titleId) ? { ...e, missingSince: e.missingSince ?? now() } : e;
     await db.episodes.put(row);
     eps.set(e.id, row);
   }
-  const seen = new Set(await db.seen.toCollection().primaryKeys());
+  const seen = new Set(localMarks.keys());
   const seenBefore = seen.size;
   const touched = new Set<string>();
   for (const m of file.seen as Seen[]) {
@@ -375,7 +402,8 @@ async function merge(file: Record<StoreName, unknown[]>): Promise<Restored> {
   };
   for (const x of file.removed as Removed[]) if (!active(x.key) && x.at > (gone.get(x.key) ?? '')) await db.removed.put(x);
   const settings = new Set(await db.settings.toCollection().primaryKeys());
-  const newSettings = (file.settings as { key: string; value: unknown }[]).filter((x) => !settings.has(x.key) && x.key !== UNDO_KEY);
+  const deviceOnly = [UNDO_KEY, 'showsSyncedAt', 'filmsSyncedAt', 'lastBackupAt'];
+  const newSettings = (file.settings as { key: string; value: unknown }[]).filter((x) => !settings.has(x.key) && !deviceOnly.includes(x.key));
   await db.settings.bulkAdd(newSettings);
   r.settings = newSettings.filter((x) => USER_SETTINGS.includes(x.key)).length;
 

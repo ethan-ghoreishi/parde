@@ -22,8 +22,14 @@ export function localTime(ep: Pick<Episode, 'airtime' | 'airstamp'>): string | n
   return Number.isNaN(d.getTime()) ? null : `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
+export function validDay(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const d = new Date(day + 'T00:00:00Z');
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === day;
+}
+
 export function isAired(ep: Pick<Episode, 'airdate' | 'airtime' | 'airstamp'>, now = new Date()): boolean {
-  if (ep.airtime && ep.airstamp) return new Date(ep.airstamp).getTime() <= now.getTime();
+  if (ep.airtime && ep.airstamp && Number.isFinite(Date.parse(ep.airstamp))) return Date.parse(ep.airstamp) <= now.getTime();
   return !!ep.airdate && ep.airdate <= dayKey(now);
 }
 
@@ -48,10 +54,10 @@ export const code = (e: Pick<Episode, 'season' | 'number'>) => `S${two(e.season)
  * the series by itself: you are asked, once you have seen the last episode listed. Episodes that never got a date
  * (Firefly) are not waited for.
  */
-export function completeSchedule(t: Pick<Title, 'showStatus' | 'episodeOrders'>, episodes: Episode[]) {
+export function completeSchedule(t: Pick<Title, 'showStatus' | 'episodeOrders'>, episodes: Episode[], now = new Date()) {
   const listed = episodes.filter((e) => !e.missingSince);
   const dated = listed.filter((e) => e.airdate);
-  if (t.showStatus !== 'Ended' || !dated.length || dated.some((e) => !isAired(e))) return false;
+  if (t.showStatus !== 'Ended' || !dated.length || dated.some((e) => !isAired(e, now))) return false;
   const orders = t.episodeOrders ?? [];
   const last = Math.max(...listed.map((e) => e.season));
   return orders.length === last && orders.every((n, i) => {
@@ -65,8 +71,8 @@ export function completeSchedule(t: Pick<Title, 'showStatus' | 'episodeOrders'>,
  * Can be ticked as seen: listed, and out. One without a date counts as out once the series is over, or once a later
  * episode has come out (TVmaze sometimes never dates an old one). Every way of marking follows this.
  */
-export const canMark = (t: Pick<Title, 'showStatus'>, e: Episode, episodes: Episode[]) =>
-  !e.missingSince && (isAired(e) || (!e.airdate && (t.showStatus === 'Ended' || episodes.some((x) => !x.missingSince && byOrder(x, e) > 0 && isAired(x)))));
+export const canMark = (t: Pick<Title, 'showStatus'>, e: Episode, episodes: Episode[], now = new Date()) =>
+  !e.missingSince && (isAired(e, now) || (!e.airdate && (t.showStatus === 'Ended' || episodes.some((x) => !x.missingSince && byOrder(x, e) > 0 && isAired(x, now)))));
 
 export interface Progress {
   /** The episode after the furthest one seen: where you are, even if you skipped something earlier */

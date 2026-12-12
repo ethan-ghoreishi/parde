@@ -8,7 +8,7 @@
   import { EXPECTATIONS } from '../lib/taste';
   import { premise } from '../lib/discover';
   import { questionFor, reflectPrompt, reviewPrompt, recapPrompt, finishedAll, ASSISTANTS, type ReviewOptions } from '../lib/handoff';
-  import { toast, undoable, errorText, copy } from '../lib/ui.svelte';
+  import { clock, toast, undoable, errorText, copy } from '../lib/ui.svelte';
   import { go, personHref } from '../lib/router.svelte';
   import { now } from '../lib/db';
   import Poster from '../components/Poster.svelte';
@@ -33,7 +33,7 @@
 
   const t = $derived(titleQ.value);
   const seen = $derived(new Set(seenQ.value));
-  const prog = $derived(progress(epsQ.value, seen));
+  const prog = $derived(progress(epsQ.value, seen, new Date(clock.now)));
   const next = $derived(prog.next);
   const nextSources = $derived(t?.kind === 'show' && next ? resolveLinks(linksQ.value, next.season, next.number) : resolveLinks(linksQ.value));
   const best = $derived(nextSources.find((r) => !r.broken));
@@ -51,7 +51,7 @@
   );
   /** Not started: what you need is what it is and where to find it, not somewhere to write about it */
   const ahead = $derived(!!t && !expectationLocked && t.status !== 'dropped');
-  const place = $derived({ ...prog, scheduleVerified: !!t && completeSchedule(t, epsQ.value) });
+  const place = $derived({ ...prog, scheduleVerified: !!t && completeSchedule(t, epsQ.value, new Date(clock.now)) });
   const finished = $derived(!!t && finishedAll(t, place));
   $effect(() => {
     if (t) document.title = `${t.name} · Parde`;
@@ -208,7 +208,7 @@
           {#if t.kind === 'show' && next}
             <div class="small muted">{prog.seenCount ? 'Up next' : 'Start with'}</div>
             <div class="next-ep"><strong>{code(next)}</strong> {next.name}</div>
-            {#if !isAired(next)}
+            {#if !isAired(next, new Date(clock.now))}
               <p class="small muted">{rel.kind === 'stream' ? `Scheduled for ${rel.where}` : rel.kind === 'broadcast' ? `Airs on ${rel.where}` : 'Airs'} {formatDay(localDay(next))}</p>
             {/if}
             <div class="row">
@@ -216,7 +216,7 @@
                 <button class="primary wrap" onclick={openBest}>{watchText(best)}</button>
                 <button class="ghost small" onclick={() => copy(best.url)} aria-label="Copy the link for {code(next)}">Copy link</button>
               {/if}
-              <button onclick={seenNext} disabled={!isAired(next) || settling}>Mark {code(next)} seen</button>
+              <button onclick={seenNext} disabled={!isAired(next, new Date(clock.now)) || settling}>Mark {code(next)} seen</button>
             </div>
             {#if !best}<a class="small" href="#sources" onclick={(e) => { e.preventDefault(); document.getElementById('sources')?.scrollIntoView(); }}>Add where you watch it ↓</a>{/if}
             <ProgressPicker titleId={t.id} label={prog.seenCount ? 'Seen up to' : 'Seen some already? Up to'} />
@@ -251,7 +251,7 @@
       </div>
     </div>
 
-    {#if t.kind === 'show' && recent.length && next && prog.seenCount}
+    {#if t.kind === 'show' && recent.length && next && prog.lastSeen}
       <section class="section card">
         <div class="spread">
           <h2>Previously</h2>

@@ -69,10 +69,7 @@ function yourView(t: Title, library: Title[]): string[] {
   const lines: string[] = [];
   if (t.rating) lines.push(`My rating: ${t.rating}/10${t.partnerRating ? ` (my partner: ${t.partnerRating}/10)` : ''}.`);
   if (t.expectation && beforeWatching(t)) {
-    const exp = (t.expectation - 1) * 25;
-    const got = t.rating ? (t.rating - 1) * (100 / 9) : undefined;
-    const verdict = got === undefined ? '' : got - exp >= 25 ? ' It turned out better than I expected.' : exp - got >= 25 ? ' It fell short of that.' : ' It was about what I expected.';
-    lines.push(`After the trailer I was "${EXPECTATIONS[t.expectation].toLowerCase()}".${verdict}`);
+    lines.push(`After the trailer I was "${EXPECTATIONS[t.expectation].toLowerCase()}".`);
   }
   if (t.themes?.length) lines.push(`What it was about for me: ${t.themes.join(', ')}.`);
   if (t.note?.trim()) lines.push(`My notes:\n"""\n${t.note.trim()}\n"""`);
@@ -118,7 +115,7 @@ export function reflectPrompt(t: Title, library: Title[] = [], place?: Place): s
   return [
     t.kind === 'film' || (place && finishedAll(t, place)) ? `I just watched ${what(t)}.` : `I am watching ${what(t)}.`,
     ...yourView(t, library),
-    `Help me think about it more deeply: offer two or three distinct interpretations (including one I probably have not considered), the philosophical questions it raises, and where it sits among related works. ${spoilerRule(t, place, 'Spoilers are fine.')} Challenge my reading where it seems thin. Keep it conversational and end with one question back to me.`,
+    `Offer two conflicting readings of one precise moment. Show how a cut, sound, gesture or framing choice supports each and what would weaken it. Connect that tension to one philosophical idea in plain language. Distinguish observation from interpretation. Never invent scenes, quotations or sources. If you can check a published essay, name the author and link directly to it. Otherwise omit citations. Avoid spoilers for other works. ${spoilerRule(t, place, 'Spoilers are fine.')} Challenge my reading where it seems thin. Keep it conversational and end with one question back to me.`,
   ].filter(Boolean).join('\n\n');
 }
 

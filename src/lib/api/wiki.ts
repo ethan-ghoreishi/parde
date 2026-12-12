@@ -239,7 +239,11 @@ export function parseClaims(claims: Claims) {
   const seconds = (c: Claim) => {
     const d = c.qualifiers?.P2047?.[0]?.datavalue?.value as { amount?: string; unit?: string } | undefined;
     const n = Number(d?.amount);
-    return !d || !Number.isFinite(n) ? undefined : d.unit?.endsWith('/Q7727') ? n * 60 : n;
+    if (!d || !Number.isFinite(n) || n <= 0) return undefined;
+    if (d.unit?.endsWith('/Q11574')) return n;
+    if (d.unit?.endsWith('/Q7727')) return n * 60;
+    if (d.unit?.endsWith('/Q25235')) return n * 3600;
+    return undefined;
   };
   const trailer = live(claims.P1651).find(
     (c) => c.qualifiers?.P3831?.some((q) => itemId(q) === 'Q622550') || (seconds(c) ?? Infinity) <= 600,

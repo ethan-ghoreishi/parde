@@ -3,7 +3,7 @@
   import { canMark, code, isAired, isListed, localDay, localTime } from '../lib/schedule';
   import { setSeen, seenUpTo, setSeasonSeen, type Undo } from '../lib/actions';
   import { formatDay } from '../lib/format';
-  import { toast, undoable, errorText } from '../lib/ui.svelte';
+  import { clock, toast, undoable, errorText } from '../lib/ui.svelte';
   import Sources from './Sources.svelte';
 
   let { title, episodes, seen, links, focus }: { title: Title; episodes: Episode[]; seen: Set<number>; links: Link[]; focus?: Episode } = $props();
@@ -53,8 +53,8 @@
           <span class="muted small">{done}/{eps.length} seen</span>
         </button>
         {#if openSeasons.has(s)}
-          {#if eps.some((e) => !seen.has(e.id) && canMark(title, e, episodes))}
-            <button class="small ghost" onclick={() => bulk(`Season ${s} marked seen`, () => setSeasonSeen(title.id, s, true))}>Mark {eps.every((e) => seen.has(e.id) || canMark(title, e, episodes)) ? 'season' : 'all out so far'} seen</button>
+          {#if eps.some((e) => !seen.has(e.id) && canMark(title, e, episodes, new Date(clock.now)))}
+            <button class="small ghost" onclick={() => bulk(`Season ${s} marked seen`, () => setSeasonSeen(title.id, s, true))}>Mark {eps.every((e) => seen.has(e.id) || canMark(title, e, episodes, new Date(clock.now))) ? 'season' : 'all out so far'} seen</button>
           {:else if done}
             <button class="small ghost" onclick={() => bulk(`Season ${s} unmarked`, () => setSeasonSeen(title.id, s, false))}>Unmark season</button>
           {/if}
@@ -64,10 +64,10 @@
         <ol>
           {#each eps as e (e.id)}
             {@const on = seen.has(e.id)}
-            {@const aired = isAired(e)}
+            {@const aired = isAired(e, new Date(clock.now))}
             <li class:on class:next={focus?.id === e.id}>
               <div class="ep">
-                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e, episodes)} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
+                <input type="checkbox" checked={on} disabled={!on && !canMark(title, e, episodes, new Date(clock.now))} onchange={(ev) => check(e, ev.currentTarget)} aria-label="Seen {code(e)}" />
                 <button class="ghost line" onclick={() => (expanded = expanded === e.id ? null : e.id)} aria-expanded={expanded === e.id}>
                   <span class="code">{code(e)}</span>
                   <span class="name">{e.name}</span>
@@ -85,7 +85,7 @@
                       <button class="small ghost" onclick={() => (revealed = new Set([...revealed, e.id]))}>Show summary (may spoil)</button>
                     {/if}
                   {/if}
-                  {#if !on && canMark(title, e, episodes)}
+                  {#if !on && canMark(title, e, episodes, new Date(clock.now))}
                     <button class="small" onclick={() => bulk(`Seen up to ${code(e)}`, () => seenUpTo(e))}>Seen everything up to here</button>
                   {/if}
                   <Sources {title} {links} season={e.season} episode={e.number} heading="Sources for {code(e)}" />

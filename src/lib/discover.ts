@@ -58,7 +58,7 @@ export function threadOf(key: string, library: Title[], name = ''): Thread | und
   if (kind === 'title') return { key, label: `Like ${library.find((t) => t.qid === ref)?.name ?? (name || 'this title')}`, why: 'Shares its makers, subject or cast' };
   if (kind === 'person') return { key, label: name || 'This person', why: 'Their other work' };
   if (kind === 'about') return { key, label: `About ${ref}` };
-  if (kind === 'place' && PLACES[ref]) return { key, label: `From ${PLACES[ref]}` };
+  if (kind === 'place' && Object.hasOwn(PLACES, ref)) return { key, label: `From ${PLACES[ref]}` };
   return undefined;
 }
 
