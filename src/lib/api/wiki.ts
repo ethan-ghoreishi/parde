@@ -135,7 +135,7 @@ export async function searchFilms(q: string): Promise<{ films: FilmHit[]; people
     wiki: p.title,
     name: p.title.replace(/ \((\d{4} )?(\w+ )?film\)$/, ''),
     description: p.description ?? '',
-    year: yearIn(p.description) ?? yearIn(p.title.match(/\((\d{4}) /)?.[1]),
+    year: yearIn(p.title.match(/\((\d{4}) (?:\w+ )?film\)$/)?.[1]) ?? yearIn(p.description),
     poster: stripImg(p.thumbnail?.source),
   }));
   const seen = new Set(films.map((f) => f.qid));

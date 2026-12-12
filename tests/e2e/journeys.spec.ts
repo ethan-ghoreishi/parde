@@ -19,7 +19,7 @@ async function stub(page: Page) {
       return r.fulfill({ json: { query: { pages: titles.split('|').map((title) => ({ title, thumbnail: { source: 'https://upload.wikimedia.org/poster.png?utm_source=x' }, extract: `${title}: a film.` })) } } });
     }
     return r.fulfill({
-      json: { query: { pages: [{ index: 1, title: 'Dune: Part Two', description: '2024 film by Denis Villeneuve', pageprops: { wikibase_item: 'Q109228991' }, thumbnail: { source: 'https://upload.wikimedia.org/poster.png' } }] } },
+      json: { query: { pages: [{ index: 1, title: 'Dune: Part Two (2024 film)', description: 'Film by Denis Villeneuve', pageprops: { wikibase_item: 'Q109228991' }, thumbnail: { source: 'https://upload.wikimedia.org/poster.png' } }] } },
     });
   });
   await page.route(/upload\.wikimedia\.org|static\.tvmaze\.com/, (r) => r.fulfill({ body: PNG, contentType: 'image/png' }));
@@ -82,6 +82,7 @@ test('add a film as seen, rate it inline, and see it in the library and taste pa
   await expect(page.getByRole('heading', { name: 'Welcome to Parde' })).toBeVisible();
   await search(page, 'dune');
   const row = page.locator('li.hit', { hasText: 'Dune: Part Two' });
+  await expect(row).toContainText('2024 · Film by Denis Villeneuve');
   await expect(row.getByRole('link', { name: /Trailer/ })).toHaveAttribute('href', /youtube.com.*2024.*trailer/);
   await row.getByRole('button', { name: 'Seen' }).click();
   await expect(row.getByText('Your rating')).toBeVisible();

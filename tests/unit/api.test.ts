@@ -126,6 +126,12 @@ import { searchFilms } from '../../src/lib/api/wiki';
 import { vi, afterEach as after } from 'vitest';
 describe('search finds things to watch, not franchises', () => {
   after(() => vi.unstubAllGlobals());
+  it('uses a disambiguating release year even when the description refers to an earlier work', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => Response.json(new URL(u).hostname === 'en.wikipedia.org'
+      ? { query: { pages: [{ title: 'Heat (1995 film)', description: 'Remake of a 1989 film', pageprops: { wikibase_item: 'Q42198' } }] } }
+      : { search: [] })));
+    expect((await searchFilms('Heat 1995')).films[0]).toMatchObject({ name: 'Heat', year: 1995 });
+  });
   it('leaves out a film series whose article carries the film infobox', async () => {
     const page = (title: string, description: string, q: string, index: number) => ({ title, description, index, pageprops: { wikibase_item: q } });
     vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(JSON.stringify(new URL(u).hostname === 'en.wikipedia.org'

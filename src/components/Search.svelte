@@ -127,7 +127,7 @@
           <Poster src={poster} {name} size="xs" />
           <div class="info">
             <div class="name">{name}</div>
-            <div class="muted small">{desc}</div>
+            <div class="muted small">{#if year && !desc.includes(String(year))}{year}{desc ? ' · ' : ''}{/if}{desc}</div>
             {#if added[id] === 'want' && own}
               <div class="follow">
                 <span class="small muted">After the trailer, how keen are you?</span>
