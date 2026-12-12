@@ -32,13 +32,14 @@
   });
 
   async function sync() {
+    // An episode can arrive while the app is in the background, even without a connection.
+    await reconcileShows().catch(() => {});
+    if (!navigator.onLine) return;
     try {
       await syncShows(); // background: failures are retried later; the Calendar's button reports them
     } catch {
       /* offline or TVmaze down: the calendar shows what we already have */
     }
-    // Episodes already listed can come out without TVmaze changing anything.
-    await reconcileShows().catch(() => {});
     await refreshFilms().catch(() => {}); // busy or offline: tried again later
   }
 
@@ -50,7 +51,10 @@
       clock.now = Date.now();
       sync();
     };
-    const tick = setInterval(() => (clock.now = Date.now()), 5 * 60e3);
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'visible') clock.now = Date.now();
+    }, 60_000);
+    addEventListener('online', onVisible);
     document.addEventListener('visibilitychange', onVisible);
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement)?.closest('input, textarea, select, [contenteditable]');
@@ -68,6 +72,7 @@
     return () => {
       removeEventListener('unhandledrejection', onFail);
       clearInterval(tick);
+      removeEventListener('online', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
       removeEventListener('keydown', onKey);
     };
@@ -105,7 +110,7 @@
 <main id="main" tabindex="-1">
   {#if ui.storageError}
     <div class="card" role="alert">
-      <p><strong>Parde cannot read your collection just now.</strong> {ui.storageError} Nothing has been lost: reloading usually fixes it.</p>
+      <p><strong>Parde cannot read your collection just now.</strong> {ui.storageError} Try reloading before making changes.</p>
       <button class="primary" onclick={() => location.reload()}>Reload</button>
     </div>
   {/if}
@@ -129,7 +134,7 @@
     {/key}
   {:else if route.path.startsWith('/t/')}
     {#key route.path}
-      <TitlePage id={decodeURIComponent(route.path.slice(3))} />
+      <TitlePage id={route.path.slice(3).replace(/%3a/i, ':')} />
     {/key}
   {:else}
     <div class="empty">That page does not exist. <a href="#/">Go to Tonight</a></div>

@@ -151,6 +151,7 @@ export interface PickFilter {
 /** Ordered by what you have said and done: critics' and audience scores play no part. */
 export function scoreCandidates(cands: Candidate[], library: Title[], f: PickFilter, today = new Date()): Choice[] {
   const makers = makerAffinity(library, 2);
+  const credits = people(library, isMaker);
   const genres = new Map(genreAffinity(library, 2).map((a) => [a.key, a]));
   return cands
     .filter((c) => f.kind === 'any' || c.title.kind === f.kind)
@@ -165,7 +166,8 @@ export function scoreCandidates(cands: Candidate[], library: Title[], f: PickFil
         score += (t.expectation - 3) * 1.2;
         if (t.expectation >= 4) reasons.push(t.expectation === 5 ? 'A “must see” after the trailer' : 'You were keen after the trailer');
       }
-      const a = makers.find((m) => m.lift > 0.4 && t.people.some((p) => isMaker(p) && (m.qid && p.qid ? m.qid === p.qid : m.key === p.name)));
+      const ids = new Set(credits(t).map((p) => p.id));
+      const a = makers.find((m) => m.lift > 0.4 && ids.has(m.qid ?? m.key));
       if (a) {
         score += Math.min(a.lift, 2);
         reasons.push(`${a.key}: you average ${a.avg.toFixed(1)} over ${a.n} of theirs`);
@@ -246,7 +248,17 @@ export function versusCritics(titles: Title[]) {
     });
   const source = ['Metacritic', 'Rotten Tomatoes average', 'Rotten Tomatoes'].sort((a, b) => rows(b).length - rows(a).length)[0];
   const use = rows(source);
-  const place = (xs: number[]) => (x: number) => (xs.filter((y) => y < x).length + xs.filter((y) => y === x).length / 2) / xs.length;
+  const place = (xs: number[]) => {
+    const n = new Map<number, number>();
+    for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1);
+    let lower = 0;
+    const ranks = new Map<number, number>();
+    for (const x of [...n.keys()].sort((a, b) => a - b)) {
+      ranks.set(x, (lower + n.get(x)! / 2) / xs.length);
+      lower += n.get(x)!;
+    }
+    return (x: number) => ranks.get(x)!;
+  };
   const mine = place(use.map((r) => r.title.rating!));
   const theirs = place(use.map((r) => r.c.score));
   const gap = (r: (typeof use)[number]) => mine(r.title.rating!) - theirs(r.c.score);
@@ -355,7 +367,10 @@ export function scoreRules(titles: Title[], dismissed: Dismissed[]): ScoreRule[]
  */
 export function compare(a: number[], b: number[]): 'few' | 'higher' | 'lower' | 'unclear' {
   if (a.length < 5 || b.length < 5) return 'few';
-  const v = (xs: number[]) => xs.reduce((s, x) => s + (x - mean(xs)) ** 2, 0) / (xs.length - 1) / xs.length;
+  const v = (xs: number[]) => {
+    const avg = mean(xs);
+    return xs.reduce((s, x) => s + (x - avg) ** 2, 0) / (xs.length - 1) / xs.length;
+  };
   const d = mean(a) - mean(b);
   const se = Math.sqrt(v(a) + v(b));
   // Identical ratings on both sides have no spread to judge by; a real difference with none is as clear as it gets.

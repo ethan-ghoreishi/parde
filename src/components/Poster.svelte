@@ -1,14 +1,14 @@
 <script lang="ts">
   let { src, name, size = 'md' }: { src?: string; name: string; size?: 'xs' | 'sm' | 'md' | 'lg' } = $props();
-  let failed = $state(false);
+  let failed = $state<string>();
   const initials = $derived(name.split(/\s+/).filter((w) => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map((w) => w[0]).join('').toUpperCase());
   // Distinct, stable hue per title so placeholders are tellable apart.
   const hue = $derived([...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7));
 </script>
 
 <div class="poster {size}" style="--h: {hue}">
-  {#if src && !failed}
-    <img {src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror={() => (failed = true)} />
+  {#if src && src !== failed}
+    <img {src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror={() => (failed = src)} />
   {:else}
     <span aria-hidden="true">{initials}</span>
   {/if}
