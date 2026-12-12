@@ -87,7 +87,7 @@ export function toEpisode(titleId: string, e: TvmEpisode): Episode | null {
   if (!Number.isSafeInteger(e.id) || e.id <= 0 || !Number.isSafeInteger(e.season) || e.season < 0 ||
       !Number.isSafeInteger(e.number) || e.number < 0 || typeof e.name !== 'string' ||
       (e.airdate !== null && e.airdate !== '' && !validDay(e.airdate)) ||
-      (e.airstamp != null && !Number.isFinite(Date.parse(e.airstamp)))) {
+      (e.airstamp != null && (typeof e.airstamp !== 'string' || !validDay(e.airstamp.slice(0, 10)) || !Number.isFinite(Date.parse(e.airstamp))))) {
     throw new Error('TVmaze returned an invalid episode. Try again later.');
   }
   return {

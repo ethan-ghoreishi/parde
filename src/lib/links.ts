@@ -1,4 +1,10 @@
-import type { Link } from './db';
+import type { Link, Title } from './db';
+
+export function trailerUrl(t: Pick<Title, 'name' | 'year' | 'kind' | 'trailer'>, search = false) {
+  return !search && t.trailer && /^[a-zA-Z0-9_-]{11}$/.test(t.trailer)
+    ? 'https://www.youtube.com/watch?v=' + t.trailer
+    : 'https://www.youtube.com/results?search_query=' + encodeURIComponent([t.name, t.year, t.kind === 'show' && 'season 1', 'official trailer'].filter(Boolean).join(' '));
+}
 
 const TOKEN = /\{(s|e|ss|ee|season|episode)\}/;
 const pad = (n: number) => String(n).padStart(2, '0');

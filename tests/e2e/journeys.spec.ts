@@ -82,6 +82,7 @@ test('add a film as seen, rate it inline, and see it in the library and taste pa
   await expect(page.getByRole('heading', { name: 'Welcome to Parde' })).toBeVisible();
   await search(page, 'dune');
   const row = page.locator('li.hit', { hasText: 'Dune: Part Two' });
+  await expect(row.getByRole('link', { name: /Trailer/ })).toHaveAttribute('href', /youtube.com.*2024.*trailer/);
   await row.getByRole('button', { name: 'Seen' }).click();
   await expect(row.getByText('Your rating')).toBeVisible();
   await row.getByRole('button', { name: '9', exact: true }).click();
@@ -98,7 +99,16 @@ test('add a film as seen, rate it inline, and see it in the library and taste pa
   await page.getByRole('link', { name: 'Library' }).first().click();
   await expect(page.locator('.tile', { hasText: 'Dune: Part Two' })).toContainText('9');
   await page.goto('./#/taste');
-  await expect(page.locator('.stats')).toContainText('1films seen');
+  await expect(page.getByRole('heading', { name: 'Dune: Part Two · 9/10' })).toBeVisible();
+  await page.getByRole('link', { name: /Revisit Dune/ }).click();
+  await expect(page.getByRole('heading', { name: 'Who gets the last close-up?' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Brian Tallerico/ })).toHaveAttribute('href', 'https://www.rogerebert.com/reviews/dune-part-two-movie-review-2024');
+  await page.getByRole('button', { name: 'Find another critic' }).click();
+  await expect(page.getByText('No other clear match', { exact: false })).toBeVisible();
+  await page.getByRole('link', { name: 'Another angle' }).click();
+  await expect(page.getByText(/Try this ·/)).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Who gets the last close-up?' })).toBeVisible();
 });
 
 test('a film stopped halfway returns on Tonight until finished', async ({ page }) => {
@@ -110,15 +120,51 @@ test('a film stopped halfway returns on Tonight until finished', async ({ page }
   await page.getByLabel('Stopped at minute').fill('73');
   await page.getByRole('button', { name: 'Save place' }).click();
   await expect(page.locator('.next')).toContainText('Resume at 1h 13m');
-  await expect(page.getByText('Explore interpretations')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: /After the credits/ })).toHaveCount(0);
   await page.getByRole('link', { name: 'Tonight', exact: true }).click();
   await expect(page.locator('.continue')).toContainText('Resume at 1h 13m');
+  await expect(page.locator('.pick')).toHaveCount(0);
+  await expect(page.locator('.feature')).toHaveCount(0);
   await page.reload();
   await page.getByRole('link', { name: 'Update progress' }).click();
   await page.getByRole('button', { name: 'Watched', exact: true }).click();
   await expect(page.locator('.next')).not.toContainText('Resume at');
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(page.locator('.next')).toContainText('Resume at 1h 13m');
+});
+
+test('Tonight keeps the filter, closes scores on a different pick and restores a Library search on Back', async ({ page }) => {
+  // Use search for a saved film and a saved series so both have scores.
+  await search(page, 'dune');
+  await page.locator('li.hit', { hasText: 'Dune: Part Two' }).getByRole('button', { name: 'Want' }).click();
+  await expect(page.locator('li.hit', { hasText: 'Dune: Part Two' }).getByRole('button', { name: 'Open' })).toBeVisible();
+  await page.getByPlaceholder('Title or person…').fill('Severance');
+  const hit = page.locator('li.hit', { hasText: 'Severance' });
+  await hit.getByRole('button', { name: 'Want' }).click();
+  await expect(hit.getByRole('button', { name: 'Open' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Tonight', exact: true }).click();
+  const pick = page.locator('.pick');
+  await pick.getByText('What others thought').click();
+  await expect(pick.locator('details')).toHaveAttribute('open', '');
+  const first = await pick.locator('.name').innerText();
+  await page.getByRole('button', { name: 'Another →' }).click();
+  await expect(pick.locator('.name')).not.toHaveText(first);
+  await expect(pick.locator('details')).toHaveJSProperty('open', false);
+  await page.getByRole('button', { name: 'A film', exact: true }).click();
+  await pick.locator('.name').click();
+  await expect(page.getByRole('heading', { name: 'Dune: Part Two', level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('button', { name: 'A film', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: 'Library', exact: true }).click();
+  const filter = page.getByLabel('Filter', { exact: true });
+  await filter.fill('Dune');
+  await page.getByRole('button', { name: 'Want', exact: true }).click();
+  await expect(page).toHaveURL(/status=want/);
+  await page.locator('.tile', { hasText: 'Dune' }).click();
+  await expect(page.getByRole('heading', { name: 'Dune: Part Two', level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(filter).toHaveValue('Dune');
 });
 
 test('want a film, record trailer keenness, log a watch with partner rating', async ({ page }) => {
@@ -728,7 +774,7 @@ test('layout: no horizontal scroll; the page scrolls, the tab bar stays on the b
   await expect(hit.getByText('Where are you up to?')).toBeVisible();
   await page.keyboard.press('Escape');
   // Short pages (an empty calendar day) and long ones (a series with its episode list)
-  for (const p of ['./', './#/calendar?d=2001-01-01', './#/library', './#/discover?from=decade:1990', './#/taste', './#/settings', './#/import', './#/t/tvm%3A44933']) {
+  for (const p of ['./', './#/calendar?d=2001-01-01', './#/library', './#/discover?from=decade:1990', './#/taste', './#/after', './#/settings', './#/import', './#/t/tvm%3A44933']) {
     await page.goto(p);
     await page.waitForTimeout(150);
     const at = (where: 'top' | 'end') =>

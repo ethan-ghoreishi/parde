@@ -416,8 +416,8 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
         const same = (c: Match) => k(c.name) === k(it.row.name);
         // Search finds look-alikes ("Heat" → "The Heat"): a hit is added without asking only when its title is
         // exactly the one given, of the kind asked for, the year agrees, and nothing else fits as well.
-        const fits = merged.filter((c) => (!it.row.kind || c.kind === it.row.kind) && same(c) && (!it.row.year || c.year === it.row.year));
-        const exact = complete && !wrongKind && !it.row.imdb && fits.length === 1 && fits[0] === top;
+        const fits = (c: Match) => (!it.row.kind || c.kind === it.row.kind) && same(c) && (!it.row.year || c.year === it.row.year);
+        const exact = complete && !wrongKind && !it.row.imdb && !!top && fits(top) && merged.filter(fits).length === 1;
         Object.assign(it, { ...best, sure: exact, pick: exact ? 0 : -1 });
       } catch (e) {
         if (!it.candidates.length) it.error = errorText(e);

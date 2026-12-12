@@ -111,12 +111,13 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
     key: 'id',
     clean: (r) => ({ ...r, name: typeof r.name === 'string' ? r.name : '', airtime: typeof r.airtime === 'string' ? r.airtime : '' }),
     check: (r) =>
-      !Number.isSafeInteger(r.id) || !isStr(r.titleId) || !Number.isSafeInteger(r.season) || !Number.isSafeInteger(r.number) ||
+      !isNum(r.id) || !Number.isSafeInteger(r.id) || r.id < 1 || !isStr(r.titleId) ||
+      !isNum(r.season) || !Number.isSafeInteger(r.season) || r.season < 0 || !isNum(r.number) || !Number.isSafeInteger(r.number) || r.number < 0 ||
       typeof r.airdate !== 'string' || (r.airdate !== '' && !validDay(r.airdate)) || !optDate(r.airstamp) || !optStr(r.summary) || !optNum(r.runtime, 0, 1e4) || !optDate(r.missingSince)
         ? 'bad episode'
         : null,
   },
-  seen: { key: 'episodeId', check: (r) => (!Number.isSafeInteger(r.episodeId) || !isStr(r.titleId) || !isDate(r.seenAt) || !optBool(r.bulk) ? 'bad seen mark' : null) },
+  seen: { key: 'episodeId', check: (r) => (!isNum(r.episodeId) || !Number.isSafeInteger(r.episodeId) || r.episodeId < 1 || !isStr(r.titleId) || !isDate(r.seenAt) || !optBool(r.bulk) ? 'bad seen mark' : null) },
   watches: {
     key: 'id',
     check: (r) => (!isStr(r.id) || !isStr(r.titleId) || !isDate(r.date) || typeof r.together !== 'boolean' ? 'bad watch' : null),

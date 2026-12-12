@@ -18,7 +18,7 @@ const remember = (o: { y?: number; tab?: string }) => history.replaceState({ ...
  * person to Discover.
  */
 const TABS = ['/', '/calendar', '/library', '/discover', '/settings'];
-const ownTab = (path: string) => (path === '/taste' ? '/discover' : TABS.includes(path) ? path : undefined);
+const ownTab = (path: string) => (path === '/taste' || path === '/after' ? '/discover' : TABS.includes(path) ? path : undefined);
 const freshTab = (path: string) => (path === '/p' ? '/discover' : path === '/import' ? '/settings' : '/library');
 export const section = $state({ tab: ownTab(route.path) ?? (history.state as { tab?: string } | null)?.tab ?? freshTab(route.path) });
 remember({ tab: section.tab });

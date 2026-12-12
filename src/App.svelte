@@ -12,6 +12,7 @@
   import Library from './routes/Library.svelte';
   import TitlePage from './routes/TitlePage.svelte';
   import Discover from './routes/Discover.svelte';
+  import After from './routes/After.svelte';
   import Taste from './routes/Taste.svelte';
   import Settings from './routes/Settings.svelte';
   import Person from './routes/Person.svelte';
@@ -26,7 +27,7 @@
 
   /** 'page' on the tab itself; 'true' on the tab a title, person or import was opened from */
   const current = (p: string) => (section.tab !== p ? undefined : route.path === p ? 'page' : 'true');
-  const names: Record<string, string> = { '/': 'Tonight', '/calendar': 'Calendar', '/library': 'Library', '/discover': 'Discover', '/taste': 'Your taste', '/settings': 'Settings & backup', '/import': 'Import' };
+  const names: Record<string, string> = { '/': 'Tonight', '/calendar': 'Calendar', '/library': 'Library', '/discover': 'Discover', '/after': 'After the credits', '/taste': 'Your taste', '/settings': 'Settings & backup', '/import': 'Import' };
   $effect(() => {
     document.title = names[route.path] ? `${names[route.path]} · Parde` : 'Parde'; // title pages add their own
   });
@@ -122,6 +123,8 @@
     <Library />
   {:else if route.path === '/discover'}
     <Discover />
+  {:else if route.path === '/after'}
+    <After />
   {:else if route.path === '/taste'}
     <Taste />
   {:else if route.path === '/settings'}

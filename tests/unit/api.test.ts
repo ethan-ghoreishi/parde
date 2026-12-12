@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseClaims, normaliseScore, tidyGenre, type Claims } from '../../src/lib/api/wiki';
+import type { Title } from '../../src/lib/db';
+import { filmReviews, parseClaims, normaliseScore, tidyGenre, type Claims } from '../../src/lib/api/wiki';
 import { showToMeta, toEpisode, type TvmShow } from '../../src/lib/api/tvmaze';
 import { stripHtml } from '../../src/lib/api/http';
 
@@ -134,9 +135,6 @@ describe('search finds things to watch, not franchises', () => {
     expect(films.map((f) => f.qid)).toEqual(['Q2']);
   });
 });
-
-import { filmReviews } from '../../src/lib/api/wiki';
-import type { Title } from '../../src/lib/db';
 
 describe('published film reviews', () => {
   after(() => vi.unstubAllGlobals());

@@ -220,7 +220,7 @@
     </p>
   {/if}
   {#if ios}
-    <p class="small muted">On iPhone and iPad, tap Share → Add to Home Screen. Safari can clear data for websites you have not opened for a while; the installed app is kept.</p>
+    <p class="small muted">Save a backup before switching to the Home Screen app. In Safari, tap Share → Add to Home Screen. If the new library opens empty, restore the backup there. Keep the original until you’ve checked it.</p>
   {/if}
 </section>
 
@@ -279,7 +279,7 @@
 
 <section class="section small muted stack">
   <h2>About</h2>
-  <p>Parde {__APP_VERSION__}. Private and local: no account, no tracking, no AI at runtime. Searches send only the title you type to Wikipedia, Wikidata and TVmaze.</p>
+  <p>Parde {__APP_VERSION__}. Your library lives in this browser. No account, tracking or runtime AI. Searches, discovery and updates send queries, names or catalogue IDs to Wikipedia, Wikidata and TVmaze. Review lookup checks the selected film on Wikipedia. Opening external links takes you to those sites.</p>
   <p>
     Film data from <a href="https://www.wikidata.org" target="_blank" rel="noopener noreferrer">Wikidata</a> (CC0) and
     <a href="https://en.wikipedia.org" target="_blank" rel="noopener noreferrer">Wikipedia</a> (CC BY-SA). Series data from

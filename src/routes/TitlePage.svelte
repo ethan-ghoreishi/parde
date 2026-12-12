@@ -3,7 +3,7 @@
   import { live } from '../lib/live.svelte';
   import { update, pauseFilm, setStatus, setExpectation, refreshTitle, removeTitle, sawScores, setSeen, seenUpTo, deleteWatch, editLink, type Undo } from '../lib/actions';
   import { progress, canConfirmFinish, completeSchedule, code, release, isAired, localDay, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf, watchText } from '../lib/links';
+  import { trailerUrl, resolveLinks, openExternal, hostOf, watchText } from '../lib/links';
   import { formatDay, ago, runtime } from '../lib/format';
   import { EXPECTATIONS } from '../lib/taste';
   import { premise } from '../lib/discover';
@@ -179,7 +179,7 @@
     else handoff(prompt, where);
   }
 
-  const trailerSearch = $derived(t ? `https://www.youtube.com/results?search_query=${encodeURIComponent(`${t.name} ${t.year ?? ''} ${t.kind === 'show' ? 'season 1 ' : ''}official trailer`)}` : '');
+  const trailerSearch = $derived(t ? trailerUrl(t, true) : '');
 </script>
 
 {#if !titleQ.ready}
@@ -206,6 +206,10 @@
             <button class="chip" class:on={t.status === s} aria-pressed={t.status === s} onclick={() => pickStatus(s, label)}>{label}</button>
           {/each}
         </div>
+
+        {#if t.kind === 'film' ? t.status === 'watched' : t.status !== 'dropped' && t.status !== 'want' && epsQ.value.some((e) => !e.missingSince && seen.has(e.id))}
+          <a class="small" href="#/after?title={encodeURIComponent(t.id)}">After the credits · Take another look →</a>
+        {/if}
 
         <!-- The one thing to do next -->
         <div class="next card">
@@ -319,7 +323,7 @@
         {/if}
 
         {#if t.critics.length}
-          <section class="section"><Scores critics={t.critics} open={!ahead && t.rating !== undefined} onsee={() => sawScores(t)} /></section>
+          <section class="section"><Scores critics={t.critics} year={t.year} open={!ahead && t.rating !== undefined} onsee={() => sawScores(t)} /></section>
         {/if}
 
         {#if ahead}{@render where()}{/if}

@@ -18,7 +18,8 @@ export function persistStorage() {
 }
 
 /** What you set yourself, and only where it differs: leaving something blank that was blank is not clearing it. */
-const edits = (patch: Partial<Title>, cur: Partial<Title>) => USER_FIELDS.filter((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(cur[k]));
+const edits = (patch: Partial<Title>, cur: Partial<Title>) => USER_FIELDS.filter((k) => k in patch && (JSON.stringify(patch[k]) !== JSON.stringify(cur[k]) ||
+  (k === 'status' && patch.resumeMinute !== undefined && patch.resumeMinute !== cur.resumeMinute)));
 
 function newTitle(id: string, meta: Meta, patch: Partial<Title> = {}): Title {
   const t = now();
@@ -392,7 +393,8 @@ function undoable(titleId: string, change: (t: Title) => Promise<void>): Promise
           await db.seen.put(m);
           await db.removed.delete(key);
         }
-        const laterProgress = cur.resumeMinute !== t1.resumeMinute || [...kept.keys()].some((id) => !expected.has(id));
+        const laterProgress = cur.resumeMinute !== t1.resumeMinute ||
+          (cur.kind === 'film' && stamp(cur, 'status') !== stamp(t1, 'status')) || [...kept.keys()].some((id) => !expected.has(id));
         const back = (['status', 'followed', 'finishedAt', 'resumeMinute', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
           (!laterProgress || k === 'followed') && t0[k] !== t1[k] && cur[k] === t1[k] && stamp(cur, k) === stamp(t1, k));
         if (back.length) await update(titleId, Object.fromEntries(back.map((k) => [k, t0[k]])));
@@ -493,7 +495,7 @@ export async function logWatch(t: Pick<Title, 'id'>, opts: { date: string; toget
   await db.transaction('rw', db.titles, db.watches, db.episodes, db.seen, db.removed, async () => {
     const cur = await db.titles.get(t.id);
     if (!cur) throw new Error(GONE);
-    if (opened && (cur.addedAt !== opened.addedAt || cur.status !== opened.status ||
+    if (opened && (cur.addedAt !== opened.addedAt || cur.status !== opened.status || cur.resumeMinute !== opened.resumeMinute ||
       cur.rating !== opened.rating || (opts.together && cur.partnerRating !== opened.partnerRating) ||
       JSON.stringify(cur.themes) !== JSON.stringify(opened.themes))) {
       throw new Error('This title changed while you were logging it. Reopen the form to see the latest details.');

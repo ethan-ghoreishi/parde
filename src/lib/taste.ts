@@ -417,3 +417,30 @@ export function counts<T extends string>(items: T[], top = 8): [T, number][] {
 
 export const decade = (y?: number) => (y ? `${Math.floor(y / 10) * 10}s` : undefined);
 export { mean };
+
+/** A concrete contrast to explore, never a prediction from two data points. */
+export function tasteContrasts(titles: Title[]) {
+  const watched = titles.filter((t) => t.status === 'watched');
+  const groups = [
+    ...themeAffinity(watched, 2).map((a) => ({ a, kind: 'theme' as const })),
+    ...group(watched, (t) => t.people.filter((p) => isMaker(p) && p.qid).map((p) => ({ id: p.qid, qid: p.qid, key: p.name })), 2).map((a) => ({ a, kind: 'maker' as const })),
+  ];
+  const pairs = new Set<string>();
+  return groups.flatMap(({ a, kind }) => {
+    const high = a.of[0], low = a.of.at(-1)!;
+    const key = high.id + '/' + low.id;
+    if (high.rating! - low.rating! < 3 || pairs.has(key)) return [];
+    pairs.add(key);
+    return [{ kind, a, high, low }];
+  });
+}
+
+/** A cue only after the viewer opens the scores. Use the same snapshot rules as the taste report. */
+export function scoreCue(scores: CriticScore[], year?: number) {
+  const rt = tomatometer(scores);
+  if (rt === undefined) return;
+  const rules = ruleFits(scores, year);
+  if (rt < 60) return rules[1] ? 'Critics under 60% despite a warmer audience response.' : 'Fewer than 60% of critics were positive.';
+  if (rules[2]) return 'Critics were markedly warmer than the audience. Worth a second look?';
+  if (rules[4]) return 'Strong on both measures. IMDb above 7.5 and critics above 80%.';
+}

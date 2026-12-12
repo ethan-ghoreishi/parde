@@ -16,7 +16,11 @@
   const theme = $derived(p.get('theme') ?? '');
   const sort = $derived(p.get('sort') ?? 'recent');
   let q = $state((history.state?.libraryQuery as string | undefined) ?? '');
-  $effect(() => { history.replaceState({ ...history.state, libraryQuery: q }, ''); });
+  $effect(() => {
+    // A filter change creates a new history entry while this page stays mounted.
+    void route.params;
+    if (route.path === '/library') history.replaceState({ ...history.state, libraryQuery: q }, '');
+  });
 
   function setParam(k: string, v: string) {
     const n = new URLSearchParams(p);

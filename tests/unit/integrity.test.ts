@@ -187,6 +187,17 @@ it('film position survives restore and undo, and an older backup cannot reopen a
   expect(parsed({ titles: [{ ...film, resumeMinute: 1.5 }] }).problems).toHaveLength(1);
 });
 
+it('a newer stopping point survives a finish on another device and an open log form', async () => {
+  const film = T('wd:Q1', { status: 'watching', resumeMinute: 8, edited: { status: '2026-01-01T00:00:00Z' } });
+  await db.titles.add(film);
+  await pauseFilm(film, 72);
+  await expect(logWatch(film, { date: '2026-01-02', together: false }, film)).rejects.toThrow('changed');
+  const other = T(film.id, { status: 'watched', edited: { status: '2026-01-02T00:00:00Z' } });
+  await restore(parsed({ titles: [other] }).backup, 'merge');
+  expect(await get(film.id)).toMatchObject({ status: 'watching', resumeMinute: 72 });
+  expect(await db.watches.count()).toBe(0);
+});
+
 describe('dates are only what was really recorded', () => {
   it('marking a whole series seen invents no finish date; watching the last episode records one', async () => {
     await db.titles.add(show({ showStatus: 'Ended', endedOn: '2020-01-01', episodeOrders: [2] }));
@@ -810,11 +821,11 @@ describe('release checks across screens and data sources', () => {
   it('rejects impossible dates and malformed episodes without retiring real episodes', async () => {
     await db.titles.add(show());
     await db.episodes.add(E(1, 1));
-    for (const bad of [{ airdate: '2026-02-30' }, { number: '1' }, { id: -1 }]) {
+    for (const bad of [{ airdate: '2026-02-30' }, { airstamp: '2026-02-30T10:00:00Z' }, { number: '1' }, { id: -1 }]) {
       await expect(refreshWith(reply([raw(2, 2, bad)]))).rejects.toThrow(/invalid episode/);
     }
     expect(await db.episodes.toArray()).toEqual([E(1, 1)]);
-    expect(parsed({ episodes: [E(1, 1, { airdate: '2026-02-30' })] }).problems).toHaveLength(1);
+    expect(parsed({ episodes: [E(1, 1, { airdate: '2026-02-30' }), E(-2, 2), E(3, -1)] }).problems).toHaveLength(3);
   });
 
   it('drops a former broadcaster when a series moves to streaming', async () => {
