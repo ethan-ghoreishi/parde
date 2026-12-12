@@ -382,17 +382,26 @@ function undoable(titleId: string, change: (t: Title) => Promise<void>): Promise
           await db.seen.put(m);
           await db.removed.delete(key);
         }
-        const laterProgress = [...kept.keys()].some((id) => !expected.has(id));
-        const back = (['status', 'followed', 'finishedAt', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
+        const laterProgress = cur.resumeMinute !== t1.resumeMinute || [...kept.keys()].some((id) => !expected.has(id));
+        const back = (['status', 'followed', 'finishedAt', 'resumeMinute', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
           (!laterProgress || k === 'followed') && t0[k] !== t1[k] && cur[k] === t1[k] && stamp(cur, k) === stamp(t1, k));
         if (back.length) await update(titleId, Object.fromEntries(back.map((k) => [k, t0[k]])));
       });
   });
 }
 
+export const pauseFilm = (film: Title, minute: number) =>
+  undoable(film.id, async (cur) => {
+    if (cur.kind !== 'film' || cur.addedAt !== film.addedAt || cur.status !== film.status || cur.resumeMinute !== film.resumeMinute)
+      throw new Error('This film changed. Check where you stopped and try again.');
+    if (!Number.isInteger(minute) || minute < 1 || minute > 9999) throw new Error('Enter the minute where you stopped.');
+    await update(cur.id, { status: 'watching', resumeMinute: minute, firstWatchedAt: cur.firstWatchedAt ?? now() });
+  });
+
 export const setStatus = (t: Pick<Title, 'id'>, status: Status, confirmLast?: number) =>
   undoable(t.id, async (cur) => {
     const patch: Partial<Title> = { status };
+    if (cur.kind === 'film' && status !== 'watching') patch.resumeMinute = undefined;
     if (status === 'watched' && !cur.firstWatchedAt) patch.firstWatchedAt = now();
     // Put straight back with nothing recorded about seeing it: a slip of the finger, not a viewing.
     if (status === 'want' && cur.firstWatchedAt && Date.now() - Date.parse(cur.firstWatchedAt) < DAY && !cur.finishedAt && cur.rating === undefined &&
@@ -479,6 +488,7 @@ export async function logWatch(t: Pick<Title, 'id'>, opts: { date: string; toget
     // finishedAt is the latest viewing: logging an older one does not move it back.
     const latest = !cur.finishedAt || opts.date >= cur.finishedAt.slice(0, 10) ? opts.date : cur.finishedAt;
     const patch: Partial<Title> = { status: 'watched', finishedAt: latest, rating: opts.rating, firstWatchedAt: [cur.firstWatchedAt, opts.date].filter((x) => !!x).sort()[0] };
+    if (cur.kind === 'film') patch.resumeMinute = undefined;
     if (opts.together) patch.partnerRating = opts.partnerRating;
     if (opts.themes) patch.themes = opts.themes.length ? opts.themes : undefined;
     await update(t.id, patch);

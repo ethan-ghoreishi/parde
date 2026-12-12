@@ -88,6 +88,7 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
       : !optInt(r.rating, 1, 10) || !optInt(r.partnerRating, 1, 10) || !optInt(r.expectation, 1, 5) ? 'rating out of range'
       : (r.themes !== undefined && !strs(r.themes)) || (r.drawn !== undefined && !strs(r.drawn)) ? 'bad themes'
       : r.edited !== undefined && !(r.edited && typeof r.edited === 'object' && Object.values(r.edited).every(isDate)) ? 'bad edit times'
+      : !optInt(r.resumeMinute, 1, 9999) || (r.resumeMinute !== undefined && (r.kind !== 'film' || r.status !== 'watching')) ? 'bad film position'
       : !optStr(r.note) ? 'bad note'
       : !optBool(r.followed) ? 'bad calendar setting'
       : null,
@@ -119,7 +120,7 @@ const CHECKS: Record<StoreName, { key: string; check: Check; clean?: (r: Rec) =>
     key: 'key',
     check: (r) =>
       !isStr(r.key) ? 'bad setting'
-      : r.key === 'sites' && !(Array.isArray(r.value) && r.value.every((x: Rec) => x && typeof x.name === 'string' && typeof x.url === 'string' && cleanUrl(x.url.replaceAll('{q}', 'title')))) ? 'bad search sites'
+      : r.key === 'sites' && !(Array.isArray(r.value) && r.value.every((x: Rec) => x && typeof x.name === 'string' && typeof x.url === 'string' && cleanUrl(x.url))) ? 'bad search sites'
       : ['partner', 'lastBackupAt', 'showsSyncedAt', 'filmsSyncedAt'].includes(r.key) && typeof r.value !== 'string' ? `bad ${r.key}`
       : r.key === 'shown' && !strs(r.value) ? 'bad shown list'
       : r.key === 'browsed' && !(isObj(r.value) && Object.values(r.value).every(strs)) ? 'bad browsing history'
@@ -262,6 +263,11 @@ export function mergeTitle(here: Title, file: Title): Title {
       else (out as unknown as Rec)[k] = v;
     }
     if (h || o) out.edited![f] = [h, o].filter(Boolean).sort().at(-1);
+  }
+  // A position belongs to an active viewing. A later finish must also retire a bookmark from another device.
+  if (out.status !== 'watching' && out.resumeMinute !== undefined) {
+    delete out.resumeMinute;
+    out.edited!.resumeMinute = out.edited!.status ?? out.updatedAt;
   }
   // An old backup dates the title, not its note. Keep distinct text when either note's edit is uncertain.
   const [a, b] = [here, file].sort((x, y) => (y.edited?.note ?? y.updatedAt).localeCompare(x.edited?.note ?? x.updatedAt)

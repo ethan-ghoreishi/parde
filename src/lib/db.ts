@@ -1,7 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
 
 export type Kind = 'film' | 'show';
-/** want: not started · watching: in progress (shows) · watched · paused · dropped */
+/** want: not started · watching: in progress · watched · paused · dropped */
 export type Status = 'want' | 'watching' | 'watched' | 'paused' | 'dropped';
 export type Role = 'director' | 'writer' | 'creator' | 'cast' | 'composer';
 
@@ -23,7 +23,7 @@ export interface CriticScore {
 }
 
 /** The parts of a title you set yourself; everything else is looked up. */
-export const USER_FIELDS = ['status', 'followed', 'expectation', 'rating', 'partnerRating', 'themes', 'note', 'drawn', 'finishedAt'] as const;
+export const USER_FIELDS = ['status', 'followed', 'expectation', 'rating', 'partnerRating', 'themes', 'note', 'drawn', 'finishedAt', 'resumeMinute'] as const;
 export type UserField = (typeof USER_FIELDS)[number];
 
 export interface Title {
@@ -92,6 +92,7 @@ export interface Title {
   addedAt: string;
   updatedAt: string;
   finishedAt?: string;
+  resumeMinute?: number;
   enrichedAt?: string;
   syncedAt?: string;
 }

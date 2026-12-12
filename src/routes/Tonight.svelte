@@ -40,6 +40,8 @@
 
   const working = (t: Title, e?: Episode) => resolveLinks(data.value.links.filter((l) => l.titleId === t.id), e?.season, e?.number).filter((r) => !r.broken);
 
+  const filmsInProgress = $derived(data.value.titles.filter((t) => t.kind === 'film' && t.status === 'watching')
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const continuing = $derived(
     data.value.titles
       .filter((t) => t.kind === 'show' && (t.status === 'watching' || t.status === 'paused'))
@@ -196,10 +198,25 @@
   {/if}
 {/snippet}
 
-{#if continuing.length || atEnd.length}
+{#if filmsInProgress.length || continuing.length || atEnd.length}
   <section class="section">
     <h2>Continue watching</h2>
     <ul class="continue">
+      {#each filmsInProgress as t (t.id)}
+        {@const srcs = working(t)}
+        <li class="card">
+          <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
+          <div class="info">
+            <a href={titleHref(t.id)} class="name">{t.name}</a>
+            {#if t.resumeMinute}<strong class="small">Resume at {runtime(t.resumeMinute)}</strong>{/if}
+            <div class="row acts">
+              {@render sources(t, undefined, srcs)}
+              <a class="btn small" href={titleHref(t.id)}>Update progress</a>
+            </div>
+            {@render didntWork(t, srcs)}
+          </div>
+        </li>
+      {/each}
       {#each atEnd as { t, last, skipped } (t.id)}
         <li class="card">
           <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
@@ -299,13 +316,13 @@
 
 {#if data.ready && data.value.titles.length}
   <section class="section card more">
-    {#if continuing.length || candidates.length}
+    {#if filmsInProgress.length || continuing.length || candidates.length}
       <h2>In the mood for something else?</h2>
     {:else}
       <h2>Nothing waiting for tonight</h2>
       <p class="small muted">You are up to date, and there is nothing on your list yet.</p>
     {/if}
-    <a class="btn" class:primary={!continuing.length && !candidates.length} href="#/discover">Discover films and series</a>
+    <a class="btn" class:primary={!filmsInProgress.length && !continuing.length && !candidates.length} href="#/discover">Discover films and series</a>
   </section>
 {/if}
 

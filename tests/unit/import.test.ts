@@ -222,7 +222,7 @@ describe('import: a new series', () => {
 describe('import: what could not be checked is not "not found"', () => {
   const b = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([x, value]) => [x, { value }]));
   const Q = 'http://www.wikidata.org/entity/';
-  const serve = (o: { sparql?: unknown[] | number; wiki?: unknown[] | number; wd?: unknown[]; tv?: unknown[] | number }) =>
+  const serve = (o: { sparql?: unknown[] | number; wiki?: unknown[] | number; wd?: unknown[] | number; tv?: unknown[] | number }) =>
     vi.stubGlobal('fetch', vi.fn(async (u: string) => {
       const url = new URL(u);
       const send = (v: unknown, ok: (x: unknown) => unknown) => (typeof v === 'number' ? new Response('no', { status: v }) : new Response(JSON.stringify(ok(v ?? []))));
@@ -235,6 +235,11 @@ describe('import: what could not be checked is not "not found"', () => {
   beforeEach(() => Promise.all(db.tables.map((t) => t.clear())).then(() => undefined));
   afterEach(() => vi.unstubAllGlobals());
 
+  it('a partial film search cannot turn an ambiguous title into a certain match', async () => {
+    serve({ wiki: [{ title: 'Fargo', index: 1, description: '1996 film', pageprops: { wikibase_item: 'Q222720' } }], wd: 500 });
+    const [it] = await resolve([row({ year: 1996 })], () => {});
+    expect(it).toMatchObject({ sure: false, pick: -1, candidates: [{ qid: 'Q222720' }] });
+  });
   it('a search that fails says so', async () => {
     serve({ sparql: 404, wiki: 500, tv: 500 });
     const [it] = await resolve([row({})], () => {});

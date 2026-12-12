@@ -309,14 +309,16 @@ const k = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 async function bySearch(row: Row): Promise<{ found: Match[]; complete: boolean }> {
   const q = row.year ? `${row.name} ${row.year}` : row.name;
   const [f, s] = await Promise.allSettled([
-    row.kind === 'show' ? { films: [] } : searchFilms(q),
+    row.kind === 'show' ? { films: [], partial: false } : searchFilms(q),
     row.kind === 'film' ? [] : searchShows(q),
   ]);
   const failed = [f, s].filter((x) => x.status === 'rejected');
   if (failed.length && ![f, s].some((x) => x.status === 'fulfilled' && ('films' in x.value ? x.value.films : x.value).length)) throw failed[0].reason;
-  const films: Match[] = f.status === 'fulfilled' ? f.value.films.slice(0, 4).map((x) => ({ kind: 'film', qid: x.qid, name: x.name, year: x.year, note: x.description })) : [];
-  const shows: Match[] = s.status === 'fulfilled' ? s.value.slice(0, 3).map((x) => ({ kind: 'show', tvmaze: x.tvmaze, name: x.name, year: x.year, note: x.description })) : [];
-  return { found: rankHits(q, [...films, ...shows]), complete: !failed.length };
+  const partial = f.status === 'fulfilled' && f.value.partial;
+  const films: Match[] = f.status === 'fulfilled' ? f.value.films.map((x) => ({ kind: 'film', qid: x.qid, name: x.name, year: x.year, note: x.description })) : [];
+  const shows: Match[] = s.status === 'fulfilled' ? s.value.map((x) => ({ kind: 'show', tvmaze: x.tvmaze, name: x.name, year: x.year, note: x.description })) : [];
+  if (partial && !films.length && !shows.length) throw new Error('Film search was incomplete. Try again later.');
+  return { found: rankHits(q, [...films, ...shows]), complete: !failed.length && !partial };
 }
 
 /**
@@ -374,8 +376,12 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
     if (it.row.alt && (numbered?.length || !labels)) {
       const full = numberedRow(it.row);
       try {
-        const exact = async (row: Row, matches: Match[] | undefined) =>
-          matches ?? (await bySearch(row)).found.filter((m) => k(m.name) === k(row.name));
+        const exact = async (row: Row, matches: Match[] | undefined) => {
+          if (matches) return matches;
+          const { found, complete } = await bySearch(row);
+          if (!complete) throw new Error('Incomplete title search.');
+          return found.filter((m) => k(m.name) === k(row.name));
+        };
         const [fullMatches, baseMatches] = await Promise.allSettled([exact(full, numbered), exact(it.row, c)]);
         const withNumber = choose(full, fullMatches.status === 'fulfilled' ? fullMatches.value : []);
         const withRating = choose(it.row, baseMatches.status === 'fulfilled' ? baseMatches.value : []);
@@ -410,7 +416,7 @@ export async function resolve(rows: Row[], progress: (done: number, total: numbe
         const same = (c: Match) => k(c.name) === k(it.row.name);
         // Search finds look-alikes ("Heat" → "The Heat"): a hit is added without asking only when its title is
         // exactly the one given, of the kind asked for, the year agrees, and nothing else fits as well.
-        const fits = best.candidates.filter((c) => same(c) && (!it.row.year || c.year === it.row.year));
+        const fits = merged.filter((c) => (!it.row.kind || c.kind === it.row.kind) && same(c) && (!it.row.year || c.year === it.row.year));
         const exact = complete && !wrongKind && !it.row.imdb && fits.length === 1 && fits[0] === top;
         Object.assign(it, { ...best, sure: exact, pick: exact ? 0 : -1 });
       } catch (e) {

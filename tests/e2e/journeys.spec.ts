@@ -101,6 +101,26 @@ test('add a film as seen, rate it inline, and see it in the library and taste pa
   await expect(page.locator('.stats')).toContainText('1films seen');
 });
 
+test('a film stopped halfway returns on Tonight until finished', async ({ page }) => {
+  await search(page, 'dune');
+  const row = page.locator('li.hit', { hasText: 'Dune: Part Two' });
+  await row.getByRole('button', { name: 'Want' }).click();
+  await row.getByRole('button', { name: 'Open' }).click();
+  await page.getByText('Save my place', { exact: true }).click();
+  await page.getByLabel('Stopped at minute').fill('73');
+  await page.getByRole('button', { name: 'Save place' }).click();
+  await expect(page.locator('.next')).toContainText('Resume at 1h 13m');
+  await expect(page.getByText('Explore interpretations')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Tonight', exact: true }).click();
+  await expect(page.locator('.continue')).toContainText('Resume at 1h 13m');
+  await page.reload();
+  await page.getByRole('link', { name: 'Update progress' }).click();
+  await page.getByRole('button', { name: 'Watched', exact: true }).click();
+  await expect(page.locator('.next')).not.toContainText('Resume at');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('.next')).toContainText('Resume at 1h 13m');
+});
+
 test('want a film, record trailer keenness, log a watch with partner rating', async ({ page }) => {
   await page.goto('./#/settings');
   await page.getByLabel(/Partner's name/).fill('Sara');

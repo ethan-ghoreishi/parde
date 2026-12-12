@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Dexie from 'dexie';
 import { db, PardeDB, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore } from '../../src/lib/backup';
-import { addFilm, addLink, deleteWatch, editLink, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, titleHolding, update } from '../../src/lib/actions';
+import { pauseFilm, addFilm, addLink, deleteWatch, editLink, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, titleHolding, update } from '../../src/lib/actions';
 import { completeSchedule, progress } from '../../src/lib/schedule';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
@@ -163,6 +163,28 @@ describe('what you decided stays decided', () => {
     await setStatus(await get(), 'watching');
     expect((await get()).followed).toBe(false);
   });
+});
+
+it('film position survives restore and undo, and an older backup cannot reopen a finished film', async () => {
+  const film = T('wd:Q1', { expectation: 4, note: 'keep' });
+  await db.titles.add(film);
+  await expect(pauseFilm(film, -1)).rejects.toThrow();
+  await pauseFilm(film, 73);
+  await expect(pauseFilm(film, 10)).rejects.toThrow();
+  const saved = parseBackup(JSON.stringify(await buildBackup()));
+  if (!saved.ok) throw new Error();
+  await restore(saved.backup, 'replace');
+  expect(await get(film.id)).toMatchObject({ status: 'watching', resumeMinute: 73 });
+  const undo = await setStatus(film, 'watched');
+  expect((await get(film.id)).resumeMinute).toBeUndefined();
+  await undo();
+  expect((await get(film.id)).resumeMinute).toBe(73);
+  await logWatch(film, { date: '2026-01-02', together: true });
+  await restore(saved.backup, 'merge');
+  expect(await get(film.id)).toMatchObject({ status: 'watched', expectation: 4, note: 'keep' });
+  expect((await get(film.id)).resumeMinute).toBeUndefined();
+  expect(await db.watches.count()).toBe(1);
+  expect(parsed({ titles: [{ ...film, resumeMinute: 1.5 }] }).problems).toHaveLength(1);
 });
 
 describe('dates are only what was really recorded', () => {

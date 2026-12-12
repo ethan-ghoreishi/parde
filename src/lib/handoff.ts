@@ -38,10 +38,11 @@ export function questionFor(id: string, finished = true, turn = 0): string {
 export type Place = Pick<Progress, 'lastSeen' | 'next' | 'skipped' | 'unlisted'> & { scheduleVerified?: boolean };
 /** Seen to the very end: proven by the schedule, or a finish you confirmed of a series that is over. */
 export const finishedAll = (t: Title, p: Place) =>
-  t.kind === 'film' || ((p.scheduleVerified === true || (t.status === 'watched' && t.showStatus === 'Ended')) && !!p.lastSeen && !p.next && !p.skipped && !p.unlisted);
+  t.kind === 'film' ? t.status === 'watched' : ((p.scheduleVerified === true || (t.status === 'watched' && t.showStatus === 'Ended')) && !!p.lastSeen && !p.next && !p.skipped && !p.unlisted);
 
 function spoilerRule(t: Title, p: Place | undefined, ok: string): string {
-  if (t.kind === 'film' || (p && finishedAll(t, p))) return ok;
+  if (t.kind === 'film') return t.status === 'watched' ? ok : 'I have not finished the film. Ask where I stopped before discussing any scenes. No spoilers.';
+  if (p && finishedAll(t, p)) return ok;
   if (!p?.lastSeen) return 'Strict rule: I have not recorded which episodes I have seen. Ask me how far I am before saying anything about the story.';
   const skipped = p.skipped ? ` I also skipped ${p.skipped} earlier episode${p.skipped > 1 ? 's' : ''}: check with me before relying on one.` : '';
   return `Strict rule: I have seen it only up to and including ${code(p.lastSeen)}. Say nothing about anything that happens after that: no hints, foreshadowing or "this becomes important later".${skipped}`;
@@ -116,7 +117,7 @@ export function reviewPrompt(t: Title, library: Title[], o: ReviewOptions, place
 
 export function reflectPrompt(t: Title, library: Title[] = [], place?: Place): string {
   return [
-    t.kind === 'film' || (place && finishedAll(t, place)) ? `I just watched ${what(t)}.` : `I am watching ${what(t)}.`,
+    (t.kind === 'film' ? t.status === 'watched' : place && finishedAll(t, place)) ? `I just watched ${what(t)}.` : `I am watching ${what(t)}.`,
     ...yourView(t, library),
     `Help me think about it more deeply: offer two or three distinct interpretations (including one I probably have not considered), the philosophical questions it raises, and where it sits among related works. ${spoilerRule(t, place, 'Spoilers are fine.')} Challenge my reading where it seems thin. Keep it conversational and end with one question back to me.`,
   ].filter(Boolean).join('\n\n');

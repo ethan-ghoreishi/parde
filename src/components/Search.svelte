@@ -82,6 +82,7 @@
     if (f.status === 'rejected' && s.status === 'rejected') error = errorText(f.reason);
     else if (f.status === 'rejected') error = `Films and people unavailable just now: ${errorText(f.reason)}`;
     else if (s.status === 'rejected') error = `Series unavailable just now: ${errorText(s.reason)}`;
+    if (f.status === 'fulfilled' && f.value.partial) error = [error, 'Some film or people results are unavailable. Try again later.'].filter(Boolean).join(' ');
   }
 
   async function add(kind: 'film' | 'show', key: string | number, status: Status, trigger: HTMLButtonElement) {
