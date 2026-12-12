@@ -18,7 +18,7 @@ export const siteUrl = (s: Site, q: string) => (cleanUrl(s.url) ?? s.url).replac
 export const searches = (s: Site) => s.url.includes('{q}');
 
 export function validSite(s: Site): boolean {
-  return !!s.name.trim() && !!cleanUrl(s.url.replace(/\{q\}/g, 'x'));
+  return !!s.name.trim() && !!cleanUrl(s.url);
 }
 
 /** What you typed in Settings: a results address where you searched for "parde" gets {q} in its place. */

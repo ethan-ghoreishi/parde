@@ -239,7 +239,9 @@ describe('review prompt', () => {
     expect(p).toMatch(/Do not invent opinions/);
     expect(p).toMatch(/\[square brackets\]/);
     expect(p).toMatch(/No spoilers/);
-    expect(p).toContain('better than I expected');
+    expect(p).toContain('After the trailer I was "curious"');
+    // Keenness is not a prediction on a ten-point scale.
+    expect(p).not.toContain('better than I expected');
     expect(p).toMatch(/Themes: one; two; three$/);
     expect(reviewPrompt(T({ name: 'X' }), [], { length: 'full', spoilers: true })).toMatch(/ask me three short questions/);
   });

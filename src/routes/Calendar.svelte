@@ -1,7 +1,7 @@
 <script lang="ts">
   import { db, now, type Episode, type Link, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
-  import { code, dayKey, isAired, isListed, localDay, localTime, onCalendar, release, byOrder } from '../lib/schedule';
+  import { validDay, code, dayKey, isAired, isListed, localDay, localTime, onCalendar, release, byOrder } from '../lib/schedule';
   import { resolveLinks, openExternal, hostOf } from '../lib/links';
   import { openSheet } from '../components/SourceSheet.svelte';
   import { setSeen, setSeenAll, editLink, syncShows, type Undo } from '../lib/actions';
@@ -26,7 +26,7 @@
   );
 
   const today = $derived(dayKey(new Date(clock.now)));
-  const selected = $derived(/^\d{4}-\d{2}-\d{2}$/.test(route.params.get('d') ?? '') ? route.params.get('d')! : today);
+  const selected = $derived(validDay(route.params.get('d') ?? '') ? route.params.get('d')! : today);
   const byDay = $derived.by(() => {
     const m = new Map<string, Episode[]>();
     for (const e of data.value.episodes) {
@@ -120,7 +120,8 @@
       toast(`Not saved: ${errorText(e)}`, 'error');
     }
   }
-  const allSeen = (t: Title, eps: Episode[]) => act(`${t.name}: ${eps.length} episodes seen`, () => setSeenAll(t.id, eps.filter((e) => isAired(e))));
+  const allSeen = (t: Title, ready: Episode[]) =>
+    act(t.name + ' · ' + ready.length + (ready.length === 1 ? ' episode seen' : ' episodes seen'), () => setSeenAll(t.id, ready));
   const one = (t: Title, e: Episode, on: boolean) => act(`${t.name} ${code(e)} ${on ? 'seen' : 'unmarked'}`, () => setSeen(e, on));
 </script>
 
@@ -167,8 +168,9 @@
         {#each groups as { t, eps } (t.id)}
           {@const r = release(t)}
           {@const unseen = eps.filter((e) => !data.value.seen.has(e.id))}
-          {@const out = eps.every((e) => isAired(e))}
-          {@const first = unseen.find((e) => isAired(e))}
+          {@const out = eps.every((e) => isAired(e, new Date(clock.now)))}
+          {@const ready = unseen.filter((e) => isAired(e, new Date(clock.now)))}
+          {@const first = ready[0]}
           {@const src = first ? sourceFor(first) : undefined}
           <li class="card" class:on={!unseen.length}>
             <a href={titleHref(t.id)} aria-label={t.name}><Poster src={t.poster} name={t.name} size="xs" /></a>
@@ -177,7 +179,7 @@
               <div class="small">{span(eps)}</div>
               <div class="row small">
                 {#if r.kind === 'stream'}
-                  <span class="chip stream" title="The streaming service's own release date">Released on {where(t)}</span>
+                  <span class="chip stream" title="The streaming service's own release date">{out ? 'Released on' : 'Scheduled on'} {where(t)}</span>
                 {:else if r.kind === 'broadcast'}
                   <span class="chip broadcast" title="Broadcast date. Streaming availability may differ.">Airs on {where(t)}</span>
                 {:else}
@@ -191,9 +193,9 @@
             </div>
             <div class="acts">
               {#if eps.length === 1}
-                <label class="seen"><input type="checkbox" checked={!unseen.length} onchange={(ev) => one(t, eps[0], ev.currentTarget.checked)} /> Seen</label>
-              {:else if unseen.some((e) => isAired(e))}
-                <button class="small" onclick={() => allSeen(t, eps)}>All seen</button>
+                <label class="seen"><input type="checkbox" checked={!unseen.length} disabled={!out && !!unseen.length} onchange={(ev) => { const box = ev.currentTarget; const on = box.checked; box.checked = !on; void one(t, eps[0], on); }} /> Seen</label>
+              {:else if ready.length}
+                <button class="small" onclick={() => allSeen(t, ready)}>{out ? 'All seen' : 'Mark released seen'}</button>
               {:else if !unseen.length}
                 <span class="small muted">All seen</span>
               {/if}

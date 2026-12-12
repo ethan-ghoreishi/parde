@@ -1,4 +1,5 @@
 import type { Episode, Person } from '../db';
+import { validDay } from '../schedule';
 import { getJson, NetError, stripHtml } from './http';
 import { rankHits, splitYear, type Meta } from './wiki';
 
@@ -82,7 +83,13 @@ export async function findShow(name: string, year?: number): Promise<number | un
 
 export function toEpisode(titleId: string, e: TvmEpisode): Episode | null {
   // Specials have no number; they never block "next episode" and are left out.
-  if (e.number == null) return null;
+  if (e.number === null) return null;
+  if (!Number.isSafeInteger(e.id) || e.id <= 0 || !Number.isSafeInteger(e.season) || e.season < 0 ||
+      !Number.isSafeInteger(e.number) || e.number < 0 || typeof e.name !== 'string' ||
+      (e.airdate !== null && e.airdate !== '' && !validDay(e.airdate)) ||
+      (e.airstamp != null && (typeof e.airstamp !== 'string' || !validDay(e.airstamp.slice(0, 10)) || !Number.isFinite(Date.parse(e.airstamp))))) {
+    throw new Error('TVmaze returned an invalid episode. Try again later.');
+  }
   return {
     id: e.id,
     titleId,
@@ -135,7 +142,7 @@ export function showToMeta(s: TvmShow): Meta {
 
 export async function fetchShow(id: number): Promise<{ meta: Meta; episodes: TvmEpisode[] }> {
   const s = await getJson<TvmShow>(`${API}/shows/${id}?embed[]=episodes&embed[]=cast&embed[]=crew&embed[]=seasons`);
-  if (s.id !== id || !Array.isArray(s._embedded?.episodes)) throw new Error('TVmaze returned an incomplete series schedule. Try again.');
+  if (s.id !== id || typeof s.name !== 'string' || !s.name.trim() || typeof s.status !== 'string' || !Array.isArray(s._embedded?.episodes)) throw new Error('TVmaze returned an incomplete series schedule. Try again.');
   return { meta: showToMeta(s), episodes: s._embedded.episodes };
 }
 

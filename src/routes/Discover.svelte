@@ -29,12 +29,14 @@
   import { route, titleHref } from '../lib/router.svelte';
   import { filmMetas, posters, type Find, type Meta } from '../lib/api/wiki';
   import { findShow, showForImdb } from '../lib/api/tvmaze';
-  import { storeFilm, storeShow, titleHolding, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
+  import { setExpectation, storeFilm, storeShow, titleHolding, removeTitle, sawScores, sawScoresOf, rememberShelf, saveFilmMeta, update, dismissTitle, clearDismissal } from '../lib/actions';
   import { KNOWN, REVISIT, SERIES, insight, lookUp, offer, premise, revisitCandidates, shelf, threadOf, threads, type Thread } from '../lib/discover';
   import { toast, undoable, errorText, ui } from '../lib/ui.svelte';
   import { runtime } from '../lib/format';
   import Poster from '../components/Poster.svelte';
   import Scale from '../components/Scale.svelte';
+  import { trailerUrl } from '../lib/links';
+  import { EXPECTATIONS } from '../lib/taste';
   import Scores from '../components/Scores.svelte';
   import Drawn from '../components/Drawn.svelte';
   import ProgressPicker from '../components/ProgressPicker.svelte';
@@ -292,8 +294,7 @@
     const cast = m.people.find((p) => p.qid && p.role === 'cast' && from.people.some((q) => q.qid === p.qid && q.role === 'cast'));
     return cast ? `Also stars ${cast.name}` : '';
   };
-  const trailer = (f: Find, m: Meta | undefined) =>
-    m?.trailer ? `https://www.youtube.com/watch?v=${m.trailer}` : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${f.name} ${f.year ?? ''} ${f.kind === 'show' ? 'season 1 ' : ''}trailer`)}`;
+  const trailer = (f: Find, m: Meta | undefined) => trailerUrl({ ...f, trailer: m?.trailer });
   const link = (t: Thread) => `#/discover?${new URLSearchParams({ from: t.key, ...(t.key.startsWith('person:') || t.key.startsWith('title:') ? { name: t.label.replace(/^(More by|Like) /, '') } : {}) })}`;
 
   const tally = $derived.by(() => {
@@ -389,6 +390,11 @@
             </div>
             {#if own.status === 'want'}
               <div>
+                {#if !own.firstWatchedAt && !own.rating && !own.finishedAt}
+                  <div class="row"><a class="small" href={trailer(f, m)} target="_blank" rel="noopener noreferrer">Trailer ↗</a>
+                    <span class="small muted">How keen are you?</span></div>
+                  <Scale max={5} labels={EXPECTATIONS} compact value={own.expectation} name="Trailer instinct" onpick={(v) => setExpectation(own.id, v)} />
+                {/if}
                 <p class="label">What drew you? <span class="muted">(optional)</span></p>
                 <Drawn id={own.id} value={own.drawn} />
               </div>
@@ -403,6 +409,7 @@
               {#if own.status !== 'want' && own.qid && (own.rating ?? 0) >= 7}<a class="btn small" href={link({ key: `title:${own.qid}`, label: own.name })}>More like this</a>{/if}
               {#if line?.thread}<a class="btn small" href={link(line.thread)}>{line.thread.label}</a>{/if}
               <a class="btn small" href={titleHref(own.id)}>Open</a>
+              {#if own.kind === 'film' && own.status === 'watched'}<a class="small" href="#/after?title={encodeURIComponent(own.id)}">Read about it →</a>{/if}
               {#if canUndo(own)}<button class="small ghost" onclick={() => undo(f)} disabled={busy[f.qid]}>Undo</button>{/if}
             </div>
           {:else if no && !revisit}
@@ -424,7 +431,7 @@
             </div>
             {#if busy[f.qid]}<p class="small muted" role="status">Saving…</p>{/if}
           {/if}
-          {#if m}<Scores critics={m.critics} onsee={() => sawFor(f)} />{/if}
+          {#if m}<Scores critics={m.critics} year={m.year} onsee={() => sawFor(f)} />{/if}
         </li>
       {/if}
     {/each}

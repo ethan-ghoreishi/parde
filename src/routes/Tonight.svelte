@@ -2,22 +2,22 @@
   import { db, getSetting, now, type Episode, type Title } from '../lib/db';
   import { live } from '../lib/live.svelte';
   import { progress, canConfirmFinish, code, isAired, isListed, localDay, dayKey, byOrder, onCalendar } from '../lib/schedule';
-  import { resolveLinks, openExternal, hostOf, watchText, type Resolved } from '../lib/links';
+  import { trailerUrl, resolveLinks, openExternal, hostOf, watchText, type Resolved } from '../lib/links';
   import { scoreCandidates, type Candidate, type PickFilter } from '../lib/taste';
-  import { setSeen, setStatus, editLink, markSource } from '../lib/actions';
+  import { sawScores, setSeen, setStatus, editLink, markSource } from '../lib/actions';
   import { titleHref } from '../lib/router.svelte';
   import { formatDay, runtime } from '../lib/format';
   import { ui, toast, undoable, errorText, clock, copy } from '../lib/ui.svelte';
   import { openSheet } from '../components/SourceSheet.svelte';
+  import { angle, programme, entries, dayNumber } from '../lib/after';
+  import Scores from '../components/Scores.svelte';
   import Poster from '../components/Poster.svelte';
 
   const data = live(
     () => async () => {
       const titles = await db.titles.toArray();
-      const showIds = titles.filter((t) => t.kind === 'show' && t.status !== 'dropped' && t.status !== 'watched').map((t) => t.id);
-      const followed = titles.filter((t) => t.kind === 'show' && onCalendar(t)).map((t) => t.id);
       const [episodes, seen, links, lastBackup] = await Promise.all([
-        db.episodes.where('titleId').anyOf([...new Set([...showIds, ...followed])]).toArray(),
+        db.episodes.toArray(),
         db.seen.toCollection().primaryKeys(),
         db.links.toArray(),
         getSetting<string>('lastBackupAt', ''),
@@ -27,6 +27,8 @@
     { titles: [] as Title[], episodes: [] as Episode[], seen: new Set<number>(), links: [] as import('../lib/db').Link[], lastBackup: '' },
   );
 
+  const day = $derived(dayNumber(new Date(clock.now)));
+  const featured = $derived(programme(entries(data.value.titles, data.value.episodes, data.value.seen), day)[0]);
   const titleOf = $derived(new Map(data.value.titles.map((t) => [t.id, t])));
   const byTitle = $derived.by(() => {
     const m = new Map<string, Episode[]>();
@@ -40,11 +42,13 @@
 
   const working = (t: Title, e?: Episode) => resolveLinks(data.value.links.filter((l) => l.titleId === t.id), e?.season, e?.number).filter((r) => !r.broken);
 
+  const filmsInProgress = $derived(data.value.titles.filter((t) => t.kind === 'film' && t.status === 'watching')
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const continuing = $derived(
     data.value.titles
       .filter((t) => t.kind === 'show' && (t.status === 'watching' || t.status === 'paused'))
       .map((t) => {
-        const p = progress(byTitle.get(t.id) ?? [], data.value.seen);
+        const p = progress(byTitle.get(t.id) ?? [], data.value.seen, new Date(clock.now));
         return { t, p, srcs: p.next ? working(t, p.next) : [] };
       })
       .filter((x) => x.p.next && isAired(x.p.next, new Date(clock.now)))
@@ -56,7 +60,7 @@
     data.value.titles
       .filter((t) => t.kind === 'show' && (t.status === 'watching' || t.status === 'paused') && t.showStatus === 'Ended')
       .flatMap((t) => {
-        const p = progress(byTitle.get(t.id) ?? [], data.value.seen);
+        const p = progress(byTitle.get(t.id) ?? [], data.value.seen, new Date(clock.now));
         return p.lastSeen && canConfirmFinish(t, p) ? [{ t, last: p.lastSeen, skipped: p.skipped }] : [];
       }),
   );
@@ -74,20 +78,24 @@
     data.value.episodes
       .filter((e) => onCalendar(titleOf.get(e.titleId) ?? { status: 'dropped' }) && !data.value.seen.has(e.id) && isListed(e, data.value.seen))
       .map((e) => ({ e, day: localDay(e) }))
-      .filter((x) => x.day >= today && x.day <= weekAhead && !isAired(x.e))
+      .filter((x) => x.day >= today && x.day <= weekAhead && !isAired(x.e, new Date(clock.now)))
       .sort((a, b) => a.day.localeCompare(b.day) || byOrder(a.e, b.e))
       .slice(0, 6),
   );
 
   // ----- Decide -----
-  let filter = $state<PickFilter>({ kind: 'any' });
-  let skip = $state(0);
+  // A trip to a title or to the trailer should not lose tonight’s shortlist.
+  let filter = $state<PickFilter>(history.state?.picker?.filter ?? { kind: 'any' });
+  let skip = $state<number>(history.state?.picker?.skip ?? 0);
+  function rememberPick() {
+    history.replaceState({ ...history.state, picker: { filter: { ...filter }, skip } }, '');
+  }
   const candidates = $derived.by<Candidate[]>(() => {
     const out: Candidate[] = [];
     for (const t of data.value.titles) {
       if (t.kind === 'film' && t.status === 'want') out.push({ title: t, minutes: t.runtime });
-      if (t.kind === 'show' && (t.status === 'want' || t.status === 'watching')) {
-        const next = progress(byTitle.get(t.id) ?? [], data.value.seen).next;
+      if (t.kind === 'show' && t.status === 'want') {
+        const next = progress(byTitle.get(t.id) ?? [], data.value.seen, new Date(clock.now)).next;
         if (next && isAired(next, new Date(clock.now))) out.push({ title: t, episode: next, minutes: next.runtime ?? t.runtime });
       }
     }
@@ -96,7 +104,7 @@
   const genres = $derived([...new Set(candidates.flatMap((c) => c.title.genres))].sort());
   const picks = $derived(scoreCandidates(candidates, data.value.titles, filter));
   const pick = $derived(picks.length ? picks[skip % picks.length] : undefined);
-  const unknownLength = $derived(filter.maxMinutes ? candidates.filter((c) => !c.minutes && (filter.kind === 'any' || c.title.kind === filter.kind)).length : 0);
+  const unknownLength = $derived(filter.maxMinutes ? candidates.filter((c) => !c.minutes && (!filter.genre || c.title.genres.includes(filter.genre)) && (filter.kind === 'any' || c.title.kind === filter.kind)).length : 0);
 
   const backupDue = $derived(
     data.value.titles.length >= 5 && (!data.value.lastBackup || Date.now() - Date.parse(data.value.lastBackup) > 14 * 864e5),
@@ -150,6 +158,7 @@
   const set = (patch: Partial<PickFilter>) => {
     filter = { ...filter, ...patch };
     skip = 0;
+    rememberPick();
   };
 </script>
 
@@ -165,13 +174,13 @@
 {#if data.ready && !data.value.titles.length}
   <section class="welcome card stack">
     <h1>Welcome to Parde</h1>
-    <p>Keeps your place in every series, helps you choose, and slowly shows you what you really like.</p>
+    <p>Choose something for tonight, pick up where you stopped or take another look at a film you remember.</p>
     <div class="row">
       <a class="btn primary" href="#/discover">Start with what you have seen</a>
       <button onclick={() => (ui.searchOpen = true)}>Search for a title</button>
     </div>
     <p class="small muted">Twelve posters at a time: tap the ones you know. Already have a list? <a href="#/import">Import it from Letterboxd, IMDb or text</a>, or <a href="#/settings">restore a backup</a>.</p>
-    <p class="small muted">Everything stays in this browser. Nothing is uploaded anywhere.</p>
+    <p class="small muted">Your library stays in this browser. Searches and title lookups use public film and TV databases.</p>
   </section>
 {/if}
 
@@ -179,7 +188,7 @@
   {@const src = srcs[0]}
   {#if src}
     <button class="small primary wrap" onclick={() => watch(t, src, e)}>{watchText(src)}</button>
-    {#if t.kind === 'film'}<button class="small" onclick={() => copy(src.url)} aria-label="Copy link for {t.name}">Copy link</button>{/if}
+    <button class="small" onclick={() => copy(src.url)} aria-label="Copy link for {t.name}{e ? ' ' + code(e) : ''}">Copy link</button>
     <button class="small" onclick={() => openSheet(t, e)} aria-label="Sources for {t.name}{e ? ` ${code(e)}` : ''}">Sources{srcs.length > 1 ? ` (${srcs.length})` : ''}</button>
   {:else}
     <button class="small" onclick={() => openSheet(t, e)}>{e ? 'Add a source' : 'Where to watch'}</button>
@@ -196,10 +205,26 @@
   {/if}
 {/snippet}
 
-{#if continuing.length || atEnd.length}
+<div class="evening">
+{#if filmsInProgress.length || continuing.length || atEnd.length}
   <section class="section">
     <h2>Continue watching</h2>
     <ul class="continue">
+      {#each filmsInProgress as t (t.id)}
+        {@const srcs = working(t)}
+        <li class="card">
+          <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
+          <div class="info">
+            <a href={titleHref(t.id)} class="name">{t.name}</a>
+            {#if t.resumeMinute}<strong class="small">Resume at {runtime(t.resumeMinute)}</strong>{/if}
+            <div class="row acts">
+              {@render sources(t, undefined, srcs)}
+              <a class="btn small" href={titleHref(t.id)}>Update progress</a>
+            </div>
+            {@render didntWork(t, srcs)}
+          </div>
+        </li>
+      {/each}
       {#each atEnd as { t, last, skipped } (t.id)}
         <li class="card">
           <a href={titleHref(t.id)} class="poster-link" aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
@@ -234,7 +259,10 @@
 
 {#if candidates.length}
   <section class="section">
-    <h2>What should we watch?</h2>
+    <div class="spread">
+      <h2>{continuing.length || filmsInProgress.length ? 'Something new?' : 'What should we watch?'}</h2>
+      {#if picks.length > 1}<span class="small muted">{1 + skip % picks.length} of {picks.length} on your list</span>{/if}
+    </div>
     <div class="filters stack">
       <div class="row" role="group" aria-label="Kind">
         {#each [['any', 'Anything'], ['film', 'A film'], ['show', 'An episode']] as [k, label]}
@@ -245,7 +273,7 @@
           <button class="chip" class:on={filter.maxMinutes === m} aria-pressed={filter.maxMinutes === m} onclick={() => set({ maxMinutes: m as number | undefined })}>{label}</button>
         {/each}
       </div>
-      {#if genres.length > 1}
+      {#if genres.length > 1 || filter.genre}
         <div class="row">
           <label for="mood" class="sr-only">Genre</label>
           <select id="mood" value={filter.genre ?? ''} onchange={(e) => set({ genre: e.currentTarget.value || undefined })} style="max-width: 260px">
@@ -258,7 +286,8 @@
 
     {#if pick}
       {@const t = pick.c.title}
-      <div class="pick card fade">
+      {#key t.id}
+      <div class="pick card fade" aria-live="polite">
         <a href={titleHref(t.id)} aria-label={t.name}><Poster src={t.poster} name={t.name} size="sm" /></a>
         <div class="info stack">
           <div>
@@ -272,18 +301,35 @@
           {/if}
           <div class="row acts">
             {@render sources(t, pick.c.episode, working(t, pick.c.episode))}
-            {#if picks.length > 1}<button class="small" onclick={() => skip++}>Another</button>{/if}
+            <a class="btn small" href={trailerUrl(t)} target="_blank" rel="noopener noreferrer">Trailer ↗</a>
           </div>
           {@render didntWork(t, working(t, pick.c.episode), pick.c.episode)}
+          <Scores critics={t.critics} year={t.year} onsee={() => sawScores(t)} />
         </div>
       </div>
-      <p class="small muted">Ordered by your keenness, the people you rate and how long it has waited, not by scores.</p>
+      {/key}
+      {#if picks.length > 1}
+        <div class="row cycle">
+          <button class="small" onclick={() => { skip = (skip + picks.length - 1) % picks.length; rememberPick(); }}>← Previous</button>
+          <button class="small" onclick={() => { skip++; rememberPick(); }}>Another →</button>
+        </div>
+      {/if}
     {:else}
       <p class="empty">Nothing on your list fits. <button class="small" onclick={() => set({ kind: 'any', maxMinutes: undefined, genre: undefined })}>Clear the filters</button></p>
     {/if}
     {#if unknownLength}<p class="small muted">{unknownLength} title{unknownLength > 1 ? 's' : ''} of unknown length left out.</p>{/if}
   </section>
 {/if}
+
+{#if featured}
+  {@const piece = angle(featured, day, 0)}
+  <a class="feature section" href="#/after?title={encodeURIComponent(featured.title.id)}">
+    <span class="eyebrow">After the credits</span>
+    <span class="feature-title">{piece.headline}</span>
+    <span class="by">{featured.title.name} · {featured.reading ? 'Read' : 'Try a close look'} →</span>
+  </a>
+{/if}
+</div>
 
 {#if upcoming.length}
   <section class="section">
@@ -299,32 +345,46 @@
 
 {#if data.ready && data.value.titles.length}
   <section class="section card more">
-    {#if continuing.length || candidates.length}
+    {#if filmsInProgress.length || continuing.length || candidates.length || atEnd.length}
       <h2>In the mood for something else?</h2>
     {:else}
       <h2>Nothing waiting for tonight</h2>
-      <p class="small muted">You are up to date, and there is nothing on your list yet.</p>
+      <p class="small muted">No new episodes or films ready from your list. <a href="#/calendar">Check the calendar</a></p>
     {/if}
-    <a class="btn" class:primary={!continuing.length && !candidates.length} href="#/discover">Discover films and series</a>
+    <a class="btn" class:primary={!filmsInProgress.length && !continuing.length && !candidates.length && !atEnd.length} href="#/discover">Discover films and series</a>
   </section>
 {/if}
 
 <style>
+  .evening { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 1.25rem; }
+  .evening > .section { margin: 0; }
+  .evening:not(:empty) { margin: 1.75rem 0; }
+  @media (min-width: 880px) {
+    .evening:has(> section):has(.feature) { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+    .evening > section { grid-column: 1; }
+    .evening:has(> section) .feature { grid-column: 2; grid-row: 1; }
+  }
+  .feature { display: grid; gap: .7rem; max-width: 640px; border-radius: var(--radius); color: #fff8ea; text-decoration: none; padding: 1.35rem;
+    background: linear-gradient(113deg, #391619 0%, #59242a 66%, #773039); border: 1px solid #8a4842; }
+  .feature:hover .feature-title { text-decoration: underline; }
+  .feature-title { font: 600 clamp(1.4rem, 2.4vw, 1.9rem)/1.18 var(--serif); text-wrap: balance; }
+  .eyebrow { font-size: .77rem; letter-spacing: .11em; font-weight: 650; color: #ffce96; text-transform: uppercase; }
+  .by { font-size: .92rem; color: #ffe0c9; }
+  .cycle { margin-top: .5rem; }
   .more { display: grid; gap: 0.5rem; justify-items: start; }
   .more h2, .more p { margin: 0; }
   .tried { margin: 0.5rem 0 0; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
   .nudge { justify-content: space-between; border-color: var(--accent); margin-bottom: 1rem; }
   .welcome { max-width: 640px; margin: 2rem auto; padding: 1.5rem; }
-  .continue { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 0.75rem; }
-  .continue li { display: flex; gap: 0.9rem; padding: 0.75rem; }
-  @media (max-width: 400px) { .continue { grid-template-columns: 1fr; } }
+  .continue { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 0.75rem; }
+  .continue li { align-items: flex-start; display: flex; gap: 0.9rem; padding: 0.75rem; }
   .info { flex: 1; min-width: 0; display: grid; gap: 0.2rem; align-content: start; }
   .name { color: var(--text); font-weight: 600; text-decoration: none; }
   .name.big { font-family: var(--serif); font-size: 1.3rem; }
   .acts { margin-top: 0.35rem; }
   .sep { width: 1px; height: 24px; background: var(--line); margin: 0 0.25rem; }
   @media (max-width: 560px) { .sep { flex-basis: 100%; height: 0; margin: 0; } }
-  .pick { display: flex; gap: 1rem; margin-top: 0.75rem; max-width: 640px; }
+  .pick { align-items: flex-start; display: flex; gap: 1rem; margin-top: 0.75rem; max-width: 640px; }
   .reasons { margin: 0; padding-left: 1.1rem; color: var(--muted); }
   .upcoming { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; }
   .upcoming a { color: var(--text); }

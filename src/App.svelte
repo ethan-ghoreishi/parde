@@ -12,6 +12,7 @@
   import Library from './routes/Library.svelte';
   import TitlePage from './routes/TitlePage.svelte';
   import Discover from './routes/Discover.svelte';
+  import After from './routes/After.svelte';
   import Taste from './routes/Taste.svelte';
   import Settings from './routes/Settings.svelte';
   import Person from './routes/Person.svelte';
@@ -26,19 +27,20 @@
 
   /** 'page' on the tab itself; 'true' on the tab a title, person or import was opened from */
   const current = (p: string) => (section.tab !== p ? undefined : route.path === p ? 'page' : 'true');
-  const names: Record<string, string> = { '/': 'Tonight', '/calendar': 'Calendar', '/library': 'Library', '/discover': 'Discover', '/taste': 'Your taste', '/settings': 'Settings & backup', '/import': 'Import' };
+  const names: Record<string, string> = { '/': 'Tonight', '/calendar': 'Calendar', '/library': 'Library', '/discover': 'Discover', '/after': 'After the credits', '/taste': 'Your taste', '/settings': 'Settings & backup', '/import': 'Import' };
   $effect(() => {
     document.title = names[route.path] ? `${names[route.path]} · Parde` : 'Parde'; // title pages add their own
   });
 
   async function sync() {
+    // An episode can arrive while the app is in the background, even without a connection.
+    await reconcileShows().catch(() => {});
+    if (!navigator.onLine) return;
     try {
       await syncShows(); // background: failures are retried later; the Calendar's button reports them
     } catch {
       /* offline or TVmaze down: the calendar shows what we already have */
     }
-    // Episodes already listed can come out without TVmaze changing anything.
-    await reconcileShows().catch(() => {});
     await refreshFilms().catch(() => {}); // busy or offline: tried again later
   }
 
@@ -50,7 +52,10 @@
       clock.now = Date.now();
       sync();
     };
-    const tick = setInterval(() => (clock.now = Date.now()), 5 * 60e3);
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'visible') clock.now = Date.now();
+    }, 60_000);
+    addEventListener('online', onVisible);
     document.addEventListener('visibilitychange', onVisible);
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement)?.closest('input, textarea, select, [contenteditable]');
@@ -68,6 +73,7 @@
     return () => {
       removeEventListener('unhandledrejection', onFail);
       clearInterval(tick);
+      removeEventListener('online', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
       removeEventListener('keydown', onKey);
     };
@@ -105,7 +111,7 @@
 <main id="main" tabindex="-1">
   {#if ui.storageError}
     <div class="card" role="alert">
-      <p><strong>Parde cannot read your collection just now.</strong> {ui.storageError} Nothing has been lost: reloading usually fixes it.</p>
+      <p><strong>Parde cannot read your collection just now.</strong> {ui.storageError} Try reloading before making changes.</p>
       <button class="primary" onclick={() => location.reload()}>Reload</button>
     </div>
   {/if}
@@ -117,6 +123,8 @@
     <Library />
   {:else if route.path === '/discover'}
     <Discover />
+  {:else if route.path === '/after'}
+    <After />
   {:else if route.path === '/taste'}
     <Taste />
   {:else if route.path === '/settings'}
@@ -129,7 +137,7 @@
     {/key}
   {:else if route.path.startsWith('/t/')}
     {#key route.path}
-      <TitlePage id={decodeURIComponent(route.path.slice(3))} />
+      <TitlePage id={route.path.slice(3).replace(/%3a/i, ':')} />
     {/key}
   {:else}
     <div class="empty">That page does not exist. <a href="#/">Go to Tonight</a></div>

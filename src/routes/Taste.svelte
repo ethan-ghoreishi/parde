@@ -4,9 +4,10 @@
   import { titleHref, personHref } from '../lib/router.svelte';
   import {
     trailerInstinct, versusCritics, makerAffinity, castAffinity, genreAffinity, themeAffinity, contradictions, scoreBands, scoreRules, compare, drawnOutcomes,
-    partnerSplits, counts, decade, rated, mean, reliable, uncountedChoices, type Affinity, type Gap, type ScoreRule, type Tally,
+    partnerSplits, counts, tasteContrasts, tomatometer, rated, mean, reliable, uncountedChoices, type Affinity, type Gap, type ScoreRule, type Tally,
   } from '../lib/taste';
-  import { formatDay } from '../lib/format';
+  import Poster from '../components/Poster.svelte';
+  import { readings } from '../data/readings';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
 
   const data = live(
@@ -30,10 +31,14 @@
   const themeCounts = $derived(counts(titles.flatMap((t) => t.themes ?? []), 12).filter(([, n]) => n >= 2));
   const contra = $derived(contradictions(titles));
   const splits = $derived(partnerSplits(titles));
-  const decades = $derived(counts(watched.map((t) => decade(t.year)).filter((x): x is string => !!x), 10).sort((a, b) => a[0].localeCompare(b[0])));
-  const countries = $derived(counts(watched.flatMap((t) => t.countries), 8));
-  const diary = $derived(watched.filter((t) => t.finishedAt).sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!)).slice(0, 12));
-  const thisYear = $derived(watched.filter((t) => t.finishedAt?.startsWith(String(new Date().getFullYear()))).length);
+  const comparisons = $derived(tasteContrasts(titles));
+  let turn = $state(0);
+  const contrast = $derived(comparisons.length ? comparisons[turn % comparisons.length] : undefined);
+  const films = $derived(watched.filter((t) => t.kind === 'film').sort((a, b) =>
+    (b.finishedAt ?? b.addedAt).localeCompare(a.finishedAt ?? a.addedAt)));
+  const exception = $derived(films.find((t) => (t.rating ?? 0) >= 8 && (tomatometer(t.critics) ?? 100) < 60));
+  const focus = $derived(exception ?? films[0]);
+  const reading = (t: Title) => '#/after?title=' + encodeURIComponent(t.id);
 
   const liked = $derived(makers.filter((m) => m.lift > 0.3).slice(0, 8));
   const notYours = $derived(makers.filter((m) => m.lift < -0.5).slice(-4).reverse());
@@ -59,7 +64,6 @@
   const other = $derived(bands[2].ratings.length >= 5 ? bands[2] : bands[1]);
   const enjoy = $derived(compare(bands[0].ratings, other.ratings));
   const tested = $derived(rules.filter((r) => r.fit.length || r.knowing.n));
-  const untested = $derived(rules.filter((r) => !tested.includes(r)));
   const showScores = $derived(showBands || tested.length > 0 || critics.n >= 8);
   const uncounted = $derived(uncountedChoices(titles, data.value.dismissed));
   const VERDICT = { few: 'too few to tell', unclear: 'no clear difference yet', higher: 'you rate these higher', lower: 'you rate these lower' } as const;
@@ -70,15 +74,6 @@
     return r.rest.length ? `${avgs}; ${mean(r.rest).toFixed(1)} for the other ${r.rest.length} with those scores: ${VERDICT[compare(r.fit.map((t) => t.rating!), r.rest)]}.` : `${avgs}. Nothing to compare with yet.`;
   };
 
-  // What would unlock more, said once rather than as a wall of locked cards.
-  const pending = $derived(
-    [
-      instinct.n < 4 && `trailer instinct, after ${4 - instinct.n} more title${4 - instinct.n > 1 ? 's' : ''} with a “how keen” from before watching and a rating${instinct.uncounted ? ` (${instinct.uncounted} cannot be shown to come first)` : ''}`,
-      !showScores && 'how your ratings and Discover choices line up with published scores',
-      !makers.length && 'people you trust, once you rate two titles by the same director or writer',
-      !themesA.length && 'recurring themes, once three rated titles share one',
-    ].filter((x): x is string => !!x),
-  );
 </script>
 
 {#snippet gapList(items: Gap[])}
@@ -117,19 +112,60 @@
     <a class="btn primary" href="#/discover">Start with what you have seen</a>
   </div>
 {:else}
-  <div class="stats">
-    <div class="card"><strong>{watched.filter((t) => t.kind === 'film').length}</strong><span class="small muted">films seen</span></div>
-    <div class="card"><strong>{watched.filter((t) => t.kind === 'show').length}</strong><span class="small muted">series finished</span></div>
-    <div class="card"><strong>{thisYear}</strong><span class="small muted">with a date this year</span></div>
-    <div class="card"><strong>{Number.isNaN(avg) ? '–' : avg.toFixed(1)}</strong><span class="small muted">average of {r.length} rating{r.length === 1 ? '' : 's'}</span></div>
-  </div>
+  {#if contrast}
+    {@const { a, high, low, kind } = contrast}
+    <section class="card focus" aria-live="polite">
+      <div>
+        <p class="eyebrow small">{kind === 'theme' ? 'You tagged both' : 'Shared credit'} · {a.key}</p>
+        <h2>What made the difference?</h2>
+        <p>These are your highest and lowest ratings across {a.n} finished titles {kind === 'theme' ? 'with this theme' : 'with this credit'}.
+          {kind === 'theme' ? 'Which made the idea feel personal? What did the other leave at a distance?' : 'Recall a scene where you knew what came next. In which did that make you lean in, and in which did you lose interest?'}</p>
+        <div class="row">
+          <a class="btn small" href="#/discover?{new URLSearchParams(kind === 'theme' ? { from: 'about:' + a.key } : { from: 'person:' + a.qid, name: a.key })}">{kind === 'theme' ? 'Explore this theme' : 'Explore their work'}</a>
+          {#if comparisons.length > 1}<button class="small" onclick={() => turn++}>Another pair</button>{/if}
+        </div>
+      </div>
+      <div class="pair">
+        {#each [high, low] as t (t.id)}
+          <div class="work">
+            <Poster name={t.name} src={t.poster} size="xs" />
+            <div>
+              <a href={titleHref(t.id)}>{t.name}</a> · {t.rating}/10
+              {#if t.kind === 'film'}<br /><a class="small" href={reading(t)} aria-label="Revisit {t.name}">Revisit →</a>{/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {:else if focus}
+    <section class="card focus">
+      <div>
+        <p class="eyebrow small">{exception ? 'A low score you might have skipped' : 'A scene to revisit'}</p>
+        <h2>{focus.name}{focus.rating ? ' · ' + focus.rating + '/10' : ''}</h2>
+        {#if exception}
+          <p>Only {tomatometer(exception.critics)}% of critics on Rotten Tomatoes were positive. What would you have missed if you had stopped at that score?</p>
+        {:else}
+          <p>{readings[focus.imdb ?? '']?.question ?? 'Which moment has stayed with you? Is it the one that mattered most while you watched?'}</p>
+        {/if}
+        <div class="row">
+          <a class="btn small wrap" href={reading(focus)}>Revisit {focus.name} →</a>
+          {#if focus.qid}<a class="small" href="#/discover?{new URLSearchParams({ from: 'title:' + focus.qid, name: focus.name })}">Find related titles →</a>{/if}
+        </div>
+      </div>
+      <a class="cover" href={titleHref(focus.id)} aria-label="Open {focus.name}"><Poster name={focus.name} src={focus.poster} size="sm" /></a>
+    </section>
+  {:else}
+    <p>Compare your reactions when two finished titles share a writer, director or theme. Meanwhile, <a href="#/after">take another look at what you’ve seen</a>.</p>
+  {/if}
 
-  <p class="small muted lead">Open any pattern to see the titles behind it. Small samples are early clues. Your ratings mostly cover things you chose to watch.</p>
+  {#if r.length >= 2}
+    <p class="small muted lead">Your average is {avg.toFixed(1)}/10 across {r.length} ratings. These comparisons cover only what you chose to rate.</p>
+  {/if}
 
   <div class="cards">
     {#if liked.length || notYours.length}
       <section class="card">
-        <h2>Directors and writers</h2>
+        <h2>Directors, writers and creators</h2>
         {#if liked.length}<h3>Above your average</h3>{@render affList(liked, true)}{/if}
         {#if queued.length}
           <p class="small note">Already on your list by them: {#each queued as t, i}<a href={titleHref(t.id)}>{t.name}</a>{i < queued.length - 1 ? ', ' : ''}{/each}.</p>
@@ -140,8 +176,8 @@
     {/if}
 
     {#if showScores}
-      <section class="card score-card">
-        <h2>Scores and you</h2>
+      <details class="card score-card">
+        <summary>How your choices compare with published scores</summary>
         {#if showBands}
           <div class="scroll">
             <table class="small">
@@ -178,10 +214,8 @@
         <p class="small muted foot">
           Scores are as Wikidata last recorded them, and never order what Parde suggests.
           {#if uncounted}{uncounted} earlier Discover choice{uncounted === 1 ? ' is' : 's are'} not counted in the saved columns: the scores at the time were not kept with {uncounted === 1 ? 'it' : 'them'}.{/if}
-          {#if untested.some((r) => r.audience)}Hunches about critics and audiences disagreeing cannot be tested here: free sources hardly ever publish audience scores.{/if}
-          {#if untested.some((r) => !r.audience)}Nothing to test yet: {untested.filter((r) => !r.audience).map((r) => r.label).join('; ')}.{/if}
         </p>
-      </section>
+      </details>
     {/if}
 
     {#if drawn.length}
@@ -243,7 +277,7 @@
 
     {#if actors.length}
       <section class="card">
-        <h2>Actors in what you love</h2>
+        <h2>Actors in higher-rated titles</h2>
         {@render affList(actors, true)}
       </section>
     {/if}
@@ -260,40 +294,18 @@
     {/if}
   </div>
 
-  {#if pending.length}
-    <p class="small muted pending">Still learning: {pending.join('; ')}.</p>
-  {/if}
-
-  {#if diary.length}
-    <section class="section">
-      <h2>Recently finished</h2>
-      <ul class="diary small">
-        {#each diary as t (t.id)}
-          <li><span class="muted">{formatDay(t.finishedAt!.slice(0, 10))}</span> <a href={titleHref(t.id)}>{t.name}</a> {#if t.rating}<span class="chip">{t.rating}/10</span>{/if}</li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-{/if}
-
-{#if decades.length >= 2}
-  <section class="section card">
-    <h2>Across time and place</h2>
-    <div class="bars" role="list" aria-label="Seen titles by decade">
-      {#each decades as [d, n]}
-        {@const max = Math.max(...decades.map((x) => x[1]))}
-        <div class="bar" role="listitem" aria-label="{d}: {n}"><span class="small">{n}</span><span class="fill" style="height: {(n / max) * 100}%"></span><span class="small muted">{d.slice(2)}</span></div>
-      {/each}
-    </div>
-    {#if countries.length}<p class="small" style="margin-top: 0.75rem"><span class="muted">From</span> {countries.map(([c, n]) => `${c} (${n})`).join(', ')}</p>{/if}
-  </section>
 {/if}
 
 <style>
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin: 1rem 0 1rem; }
-  .stats .card { display: grid; gap: 0.1rem; padding: 0.75rem 1rem; }
-  .stats strong { font-family: var(--serif); font-size: 1.8rem; font-variant-numeric: tabular-nums; }
-  @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .focus { display: grid; grid-template-columns: 1.6fr 1fr; gap: 1.25rem; align-items: center; border-top: 3px solid var(--accent); padding: clamp(1rem, 3vw, 2rem); margin-bottom: 1rem; overflow-wrap: anywhere; }
+  .focus p { max-width: 59ch; }
+  .focus h2 { font-size: clamp(1.5rem, 3vw, 2.2rem); }
+  .focus .eyebrow { color: var(--accent); font-weight: 600; }
+  .cover { justify-self: center; }
+  .pair { display: grid; gap: .85rem; }
+  .work { display: flex; gap: .8rem; align-items: center; }
+  .work a:first-child { color: var(--text); font-weight: 600; }
+  @media (max-width: 680px) { .focus { grid-template-columns: minmax(0, 1fr); } .cover { display: none; } }
   .lead { max-width: 60ch; margin-bottom: 1.25rem; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; align-items: start; }
   @media (max-width: 400px) { .cards { grid-template-columns: 1fr; } }
@@ -301,25 +313,18 @@
   .gaps, .aff { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.3rem; }
   .gaps a, .aff a { color: var(--text); }
   .note { margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: var(--surface-2); border-radius: 8px; }
-  .pending { margin-top: 1.25rem; }
-  .bars { display: flex; gap: 0.4rem; align-items: flex-end; height: 150px; }
-  .bar { flex: 1; display: grid; grid-template-rows: auto 1fr auto; justify-items: center; height: 100%; align-items: end; }
   summary { cursor: pointer; min-height: 36px; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
   summary::-webkit-details-marker { display: none; }
   summary::before { content: '▸'; color: var(--muted); }
-  details[open] summary::before { content: '▾'; }
+  details[open] > summary::before { content: '▾'; }
   .aff p { margin: 0.1rem 0 0.5rem 1rem; }
   .scroll { overflow-x: auto; margin-bottom: 0.75rem; }
   .score-card { grid-column: 1 / -1; }
+  .score-card summary { font-weight: 600; }
   .score-card li .muted { display: block; }
   .foot { margin: 0.9rem 0 0; }
   table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 0.4rem 0.6rem 0.4rem 0; border-bottom: 1px solid var(--line); font-weight: 400; vertical-align: bottom; }
   thead th { color: var(--muted); }
   .empty p { margin-bottom: 0.75rem; }
-  .fill { width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 3px; }
-  .diary { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.35rem; }
-  .diary li { display: flex; gap: 0.6rem; align-items: center; }
-  .diary .muted { min-width: 6.5rem; }
-  .diary a { color: var(--text); }
 </style>

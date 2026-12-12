@@ -3,7 +3,7 @@
   import { live } from '../lib/live.svelte';
   import { byOrder, canConfirmFinish, canMark, code, isListed, progress } from '../lib/schedule';
   import { setProgress, setStatus } from '../lib/actions';
-  import { toast, undoable, errorText } from '../lib/ui.svelte';
+  import { clock, toast, undoable, errorText } from '../lib/ui.svelte';
 
   /** One choice records where you are in a series: everything up to it seen, nothing after. */
   let { titleId, label = 'Seen up to', offerFinish = false }: { titleId: string; label?: string; offerFinish?: boolean } = $props();
@@ -23,9 +23,9 @@
 
   const seen = $derived(data.value.seen);
   const eps = $derived(data.value.eps.filter((e) => isListed(e, seen)));
-  const markable = (e: (typeof eps)[number]) => !!data.value.title && canMark(data.value.title, e, eps);
+  const markable = (e: (typeof eps)[number]) => !!data.value.title && canMark(data.value.title, e, eps, new Date(clock.now));
   const choices = $derived(eps.filter(markable));
-  const place = $derived(offerFinish ? progress(data.value.eps, seen) : undefined);
+  const place = $derived(offerFinish ? progress(data.value.eps, seen, new Date(clock.now)) : undefined);
   let saving = $state(false);
   const seasons = $derived([...new Set(choices.map((e) => e.season))]);
   /** The last seen episode, if everything before it is seen too; '' when marks have gaps. */

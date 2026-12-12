@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseClaims, normaliseScore, tidyGenre, type Claims } from '../../src/lib/api/wiki';
+import type { Title } from '../../src/lib/db';
+import { filmReviews, parseClaims, normaliseScore, tidyGenre, type Claims } from '../../src/lib/api/wiki';
 import { showToMeta, toEpisode, type TvmShow } from '../../src/lib/api/tvmaze';
 import { stripHtml } from '../../src/lib/api/http';
 
@@ -125,6 +126,12 @@ import { searchFilms } from '../../src/lib/api/wiki';
 import { vi, afterEach as after } from 'vitest';
 describe('search finds things to watch, not franchises', () => {
   after(() => vi.unstubAllGlobals());
+  it('uses a disambiguating release year even when the description refers to an earlier work', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => Response.json(new URL(u).hostname === 'en.wikipedia.org'
+      ? { query: { pages: [{ title: 'Heat (1995 film)', description: 'Remake of a 1989 film', pageprops: { wikibase_item: 'Q42198' } }] } }
+      : { search: [] })));
+    expect((await searchFilms('Heat 1995')).films[0]).toMatchObject({ name: 'Heat', year: 1995 });
+  });
   it('leaves out a film series whose article carries the film infobox', async () => {
     const page = (title: string, description: string, q: string, index: number) => ({ title, description, index, pageprops: { wikibase_item: q } });
     vi.stubGlobal('fetch', vi.fn(async (u: string) => new Response(JSON.stringify(new URL(u).hostname === 'en.wikipedia.org'
@@ -132,5 +139,36 @@ describe('search finds things to watch, not franchises', () => {
       : { search: [] }))));
     const { films } = await searchFilms('Dungeons & Dragons');
     expect(films.map((f) => f.qid)).toEqual(['Q2']);
+  });
+});
+
+describe('published film reviews', () => {
+  after(() => vi.unstubAllGlobals());
+  const film = { id: 'wd:Q42198', qid: 'Q42198', kind: 'film', status: 'watched', wiki: 'Heat (1995 film)', year: 1995, note: 'private' } as Title;
+  const article = (qid = film.qid) => {
+    const extlinks = ['http://www.rogerebert.com/reviews/heat-1995', 'https://www.rogerebert.com/reviews/heat-1986',
+      'https://www.rogerebert.com/reviews/the-heat-1995', 'https://www.rogerebert.com.other.org/reviews/heat-1995',
+      'https://www.theguardian.com/film/1996/jan/07/heat-review-mann', 'https://www.theguardian.com/film/1996/jan/07/heat-wave-review',
+      'https://www.theguardian.com/film/1996/jan/07/heat-review?redirect=bad'].map(url => ({ url }));
+    const request = vi.fn(async (_url: string) => Response.json({ query: { pages: [{ pageprops: { wikibase_item: qid }, extlinks }] } }));
+    vi.stubGlobal('fetch', request);
+    return request;
+  };
+  it('keeps exact film, date and publisher matches only and never sends notes or history', async () => {
+    const request = article();
+    expect(await filmReviews(film)).toEqual([
+      { publication: 'RogerEbert.com', url: 'https://www.rogerebert.com/reviews/heat-1995' },
+      { publication: 'The Guardian', url: 'https://www.theguardian.com/film/1996/jan/07/heat-review-mann' },
+    ]);
+    expect(request.mock.calls[0][0]).not.toMatch(/private|watched|Q42198/);
+    expect(await filmReviews(film, 'https://www.rogerebert.com/reviews/heat-1995')).toHaveLength(1);
+    article('Q1');
+    expect(await filmReviews(film)).toEqual([]);
+  });
+  it('never queries a series or unfinished film', async () => {
+    const request = article();
+    await filmReviews({ ...film, status: 'watching' });
+    await filmReviews({ ...film, kind: 'show' });
+    expect(request).not.toHaveBeenCalled();
   });
 });

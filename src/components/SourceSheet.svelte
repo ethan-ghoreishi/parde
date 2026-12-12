@@ -39,7 +39,7 @@
         <h2 id="sheet-h">{sheet.title.name}{sheet.episode ? ` ${code(sheet.episode)}` : ''}</h2>
         <button class="ghost icon" onclick={close} aria-label="Close">✕</button>
       </div>
-      <Sources title={sheet.title} links={links.value} season={sheet.episode?.season} episode={sheet.episode?.number} heading="Where to watch" />
+      <Sources title={sheet.title} links={links.value.filter((l) => l.titleId === sheet.title?.id)} season={sheet.episode?.season} episode={sheet.episode?.number} heading="Where to watch" />
       <a class="small" href={titleHref(sheet.title.id)}>Open the {sheet.title.kind === 'film' ? 'film' : 'series'} page</a>
     {/if}
   </div>

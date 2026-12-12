@@ -114,23 +114,32 @@ export function rankByTitle<T extends { title: string }>(q: string, pages: T[]):
  * Wikidata labels catch prefixes and original-language titles ("oppenh", "Sen to Chihiro").
  * Full-text search only when the title search finds nothing.
  */
-export async function searchFilms(q: string): Promise<{ films: FilmHit[]; people: PersonHit[] }> {
+export async function searchFilms(q: string): Promise<{ films: FilmHit[]; people: PersonHit[]; partial: boolean }> {
   const { text } = splitYear(q);
   const [byTitle, wd] = await Promise.allSettled([wpFilmSearch(`intitle:"${text.replace(/"/g, '')}"`), wdSearch(text)]);
   if (byTitle.status === 'rejected' && wd.status === 'rejected') throw byTitle.reason;
   const titled = byTitle.status === 'fulfilled' ? byTitle.value : [];
   const labelled = wd.status === 'fulfilled' ? wd.value : { films: [] as FilmHit[], people: [] as PersonHit[] };
-  const pages = titled.length || byTitle.status === 'rejected' ? titled : rankByTitle(text, await wpFilmSearch(text));
+  let partial = byTitle.status === 'rejected' || wd.status === 'rejected';
+  let pages = titled;
+  if (!titled.length && byTitle.status === 'fulfilled') {
+    try {
+      pages = rankByTitle(text, await wpFilmSearch(text));
+    } catch (e) {
+      if (!labelled.films.length && !labelled.people.length) throw e;
+      partial = true;
+    }
+  }
   const films: FilmHit[] = pages.map((p) => ({
     qid: p.pageprops!.wikibase_item!,
     wiki: p.title,
     name: p.title.replace(/ \((\d{4} )?(\w+ )?film\)$/, ''),
     description: p.description ?? '',
-    year: yearIn(p.description) ?? yearIn(p.title.match(/\((\d{4}) /)?.[1]),
+    year: yearIn(p.title.match(/\((\d{4}) (?:\w+ )?film\)$/)?.[1]) ?? yearIn(p.description),
     poster: stripImg(p.thumbnail?.source),
   }));
   const seen = new Set(films.map((f) => f.qid));
-  return { films: rankHits(q, [...films, ...labelled.films.filter((f) => !seen.has(f.qid))]), people: labelled.people.slice(0, 4) };
+  return { films: rankHits(q, [...films, ...labelled.films.filter((f) => !seen.has(f.qid))]), people: labelled.people.slice(0, 4), partial };
 }
 
 /** Lead images for up to 50 Wikipedia articles in one request (posters, portraits). */
@@ -239,7 +248,11 @@ export function parseClaims(claims: Claims) {
   const seconds = (c: Claim) => {
     const d = c.qualifiers?.P2047?.[0]?.datavalue?.value as { amount?: string; unit?: string } | undefined;
     const n = Number(d?.amount);
-    return !d || !Number.isFinite(n) ? undefined : d.unit?.endsWith('/Q7727') ? n * 60 : n;
+    if (!d || !Number.isFinite(n) || n <= 0) return undefined;
+    if (d.unit?.endsWith('/Q11574')) return n;
+    if (d.unit?.endsWith('/Q7727')) return n * 60;
+    if (d.unit?.endsWith('/Q25235')) return n * 3600;
+    return undefined;
   };
   const trailer = live(claims.P1651).find(
     (c) => c.qualifiers?.P3831?.some((q) => itemId(q) === 'Q622550') || (seconds(c) ?? Infinity) <= 600,
@@ -536,4 +549,29 @@ export async function personInfo(qid: string): Promise<PersonInfo> {
 export async function findPerson(name: string): Promise<PersonHit | undefined> {
   const { people } = await wdSearch(name);
   return people.find((p) => key(p.name) === key(name));
+}
+
+/** Links cited by this film's English article. Require both the catalogue identity and a recognisable review URL. */
+export async function filmReviews(t: Title, exclude?: string) {
+  if (t.kind !== 'film' || t.status !== 'watched' || !t.wiki || !t.year || !t.qid || t.id !== 'wd:' + t.qid) return [];
+  const slug = key(t.wiki.replace(/ \([^)]*film\)$/i, '').replace(/['’]/g, '')).replaceAll(' ', '-');
+  if (!/^[a-z0-9-]+$/.test(slug)) return [];
+  const data = await getJson<{ query?: { pages?: { pageprops?: { wikibase_item?: string }; extlinks?: { url: string }[] }[] } }>(
+    WP + '?' + qs({ action: 'query', format: 'json', formatversion: 2, origin: '*', titles: t.wiki,
+      prop: 'extlinks|pageprops', ppprop: 'wikibase_item', ellimit: 500 }),
+  );
+  const page = data.query?.pages?.[0];
+  if (page?.pageprops?.wikibase_item !== t.qid) return [];
+  const found = new Map<string, string>();
+  for (const { url } of page.extlinks ?? []) {
+    const target = url.replace(/^http:/, 'https:');
+    if (target === exclude) continue;
+    const review = target.match(/^https:\/\/www\.rogerebert\.com\/reviews\/(great-movie-)?([a-z0-9-]+?)(?:-(?:film-|movie-)?review)?-(\d{4})$/);
+    if (review && review[2] === slug && Math.abs(Number(review[3]) - t.year) <= 1)
+      found.set(review[1] ? 'Great Movies · RogerEbert.com' : 'RogerEbert.com', target);
+    const guardian = target.match(/^https:\/\/www\.theguardian\.com\/film\/(\d{4})\/[a-z]{3}\/\d{2}\/([a-z0-9-]+)$/);
+    if (guardian && (guardian[2] + '-').startsWith(slug + '-review-') && Math.abs(Number(guardian[1]) - t.year) <= 1)
+      found.set('The Guardian', target);
+  }
+  return [...found].map(([publication, url]) => ({ publication, url }));
 }

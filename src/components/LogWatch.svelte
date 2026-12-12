@@ -14,10 +14,12 @@
   let rating = $state<number | undefined>();
   let partnerRating = $state<number | undefined>();
   let themes = $state<string[]>([]);
+  let opened: Title;
   let saving = $state(false);
 
   $effect(() => {
     if (open && !dialog.open) {
+      opened = title;
       rating = title.rating;
       partnerRating = title.partnerRating;
       themes = [...(title.themes ?? [])];
@@ -31,7 +33,7 @@
     saving = true;
     try {
       // Plain copies: Svelte's state proxies cannot be stored in IndexedDB.
-      await logWatch(title, { date, together, rating, partnerRating, themes: [...themes] });
+      await logWatch(title, { date, together, rating, partnerRating, themes: [...themes] }, opened);
       open = false;
       toast(`Logged ${title.name}`);
     } catch (e) {

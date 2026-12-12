@@ -9,7 +9,7 @@ describe('cleanUrl', () => {
     expect(cleanUrl('http://a.org')).toBe('http://a.org');
   });
   it('rejects dangerous or broken input', () => {
-    for (const bad of ['javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'https://user:pw@a.org', 'not a url', '', 'https://nodot', 'vbscript:x']) {
+    for (const bad of ['javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'https://user:pw@a.org', 'not a url', '', 'https://nodot', 'https:example.com/path', 'https:///example.com', 'https://{q}.org', 'vbscript:x']) {
       expect(cleanUrl(bad), bad).toBeNull();
     }
   });
@@ -28,6 +28,7 @@ describe('patterns', () => {
     ['https://a.org/tv/severance/season-2/episode-3', 'https://a.org/tv/severance/season-{s}/episode-{e}'],
     ['https://a.org/watch/severance-2x03.html', 'https://a.org/watch/severance-{s}x{ee}.html'],
     ['https://a.org/tv/123456/2/3', 'https://a.org/tv/123456/{s}/{e}'],
+    ['https://a.org/show-s002e003', null],
     ['https://a.org/embed/tv?id=99&s=2&e=3', null],
   ])('suggests %s', (url, want) => {
     expect(suggestPattern(url, 2, 3)).toBe(want);

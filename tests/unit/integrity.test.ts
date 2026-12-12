@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Dexie from 'dexie';
 import { db, PardeDB, type Episode, type Title } from '../../src/lib/db';
 import { buildBackup, parseBackup, restore, undoRestore } from '../../src/lib/backup';
-import { addFilm, addLink, deleteWatch, editLink, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, titleHolding, update } from '../../src/lib/actions';
+import { pauseFilm, addFilm, addLink, deleteWatch, editLink, logWatch, reconcile, dismissTitle, refreshFilms, refreshTitle, removeTitle, saveFilmMeta, seenAllAired, seenUpTo, storeShow, setExpectation, setProgress, setSeasonSeen, setSeen, setStatus, syncShows, titleHolding, update } from '../../src/lib/actions';
 import { completeSchedule, progress } from '../../src/lib/schedule';
 
 const T = (id: string, o: Partial<Title> = {}): Title => ({
@@ -163,6 +163,39 @@ describe('what you decided stays decided', () => {
     await setStatus(await get(), 'watching');
     expect((await get()).followed).toBe(false);
   });
+});
+
+it('film position survives restore and undo, and an older backup cannot reopen a finished film', async () => {
+  const film = T('wd:Q1', { expectation: 4, note: 'keep' });
+  await db.titles.add(film);
+  await expect(pauseFilm(film, -1)).rejects.toThrow();
+  await pauseFilm(film, 73);
+  await expect(pauseFilm(film, 10)).rejects.toThrow();
+  const saved = parseBackup(JSON.stringify(await buildBackup()));
+  if (!saved.ok) throw new Error();
+  await restore(saved.backup, 'replace');
+  expect(await get(film.id)).toMatchObject({ status: 'watching', resumeMinute: 73 });
+  const undo = await setStatus(film, 'watched');
+  expect((await get(film.id)).resumeMinute).toBeUndefined();
+  await undo();
+  expect((await get(film.id)).resumeMinute).toBe(73);
+  await logWatch(film, { date: '2026-01-02', together: true });
+  await restore(saved.backup, 'merge');
+  expect(await get(film.id)).toMatchObject({ status: 'watched', expectation: 4, note: 'keep' });
+  expect((await get(film.id)).resumeMinute).toBeUndefined();
+  expect(await db.watches.count()).toBe(1);
+  expect(parsed({ titles: [{ ...film, resumeMinute: 1.5 }] }).problems).toHaveLength(1);
+});
+
+it('a newer stopping point survives a finish on another device and an open log form', async () => {
+  const film = T('wd:Q1', { status: 'watching', resumeMinute: 8, edited: { status: '2026-01-01T00:00:00Z' } });
+  await db.titles.add(film);
+  await pauseFilm(film, 72);
+  await expect(logWatch(film, { date: '2026-01-02', together: false }, film)).rejects.toThrow('changed');
+  const other = T(film.id, { status: 'watched', edited: { status: '2026-01-02T00:00:00Z' } });
+  await restore(parsed({ titles: [other] }).backup, 'merge');
+  expect(await get(film.id)).toMatchObject({ status: 'watching', resumeMinute: 72 });
+  expect(await db.watches.count()).toBe(0);
 });
 
 describe('dates are only what was really recorded', () => {
@@ -765,5 +798,63 @@ describe('an episode listed again under a new id', () => {
     await db.removed.put({ key: 'seen:11', at: '2026-02-01T00:00:00Z' }); // unmarked on another copy, later
     await refreshWith(reply([raw(11, 1), raw(2, 2)]));
     expect(await db.seen.count()).toBe(0);
+  });
+});
+
+describe('release checks across screens and data sources', () => {
+  it('does not overwrite a rating edited while the log dialog was open', async () => {
+    const opened = T('wd:Q1', { rating: 6 });
+    await db.titles.add(opened);
+    await update(opened.id, { rating: 9 });
+    await expect(logWatch(opened, { rating: 6, date: '2026-01-01', together: true }, opened)).rejects.toThrow(/changed/);
+    expect((await get(opened.id)).rating).toBe(9);
+    expect(await db.watches.count()).toBe(0);
+  });
+
+  it('refuses a mark when the schedule changed while looking at that episode', async () => {
+    await db.titles.add(show());
+    await db.episodes.add(E(7, 4));
+    await expect(setSeen(E(7, 3), true)).rejects.toThrow(/schedule changed/);
+    expect(await db.seen.count()).toBe(0);
+  });
+
+  it('rejects impossible dates and malformed episodes without retiring real episodes', async () => {
+    await db.titles.add(show());
+    await db.episodes.add(E(1, 1));
+    for (const bad of [{ airdate: '2026-02-30' }, { airstamp: '2026-02-30T10:00:00Z' }, { number: '1' }, { id: -1 }]) {
+      await expect(refreshWith(reply([raw(2, 2, bad)]))).rejects.toThrow(/invalid episode/);
+    }
+    expect(await db.episodes.toArray()).toEqual([E(1, 1)]);
+    expect(parsed({ episodes: [E(1, 1, { airdate: '2026-02-30' }), E(-2, 2), E(3, -1)] }).problems).toHaveLength(3);
+  });
+
+  it('drops a former broadcaster when a series moves to streaming', async () => {
+    await db.titles.add(show({ network: 'Old', channelCountry: 'US' }));
+    await refreshWith(reply([raw(1, 1)], { webChannel: { name: 'New' } }));
+    const t = await get();
+    expect(t.network).toBeUndefined();
+    expect(t.channelCountry).toBeUndefined();
+    expect(t.webChannel).toBe('New');
+  });
+
+  it('keeps local schedule provenance on merge and requests a fresh check', async () => {
+    await db.titles.add(show({ tvmUpdated: 5, network: 'Mine', syncedAt: '2025-01-01', enrichedAt: '2025-01-01' }));
+    await db.episodes.add(E(1, 1));
+    const incoming = show({ tvmUpdated: 7, network: 'New', syncedAt: '2026-01-01' });
+    await restore(parsed({ titles: [incoming], episodes: [E(1, 1), E(2, 2)] }).backup, 'merge');
+    expect((await get()).network).toBe('Mine');
+    expect((await get()).tvmUpdated).toBeUndefined();
+    expect((await db.episodes.get(2))?.missingSince).toBeTruthy();
+    await refreshWith(reply([raw(1, 1), raw(2, 2)], { updated: 7 }));
+    expect((await db.episodes.get(2))?.missingSince).toBeUndefined();
+    await undoRestore();
+    expect((await get()).tvmUpdated).toBe(5);
+  });
+
+  it('repairs conflicting metadata ids and collapses duplicate score keys before rendering', () => {
+    const score = { source: 'IMDb', value: '8/10', score: 80 };
+    const rows = parsed({ titles: [show({ tvmaze: 777 }), T('wd:Q4', { qid: 'Q1', critics: [score, score] })] }).backup.data.titles;
+    expect(rows[0]).toMatchObject({ tvmaze: 7 });
+    expect(rows[1]).toMatchObject({ qid: 'Q4', critics: [score] });
   });
 });

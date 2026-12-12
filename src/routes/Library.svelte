@@ -15,7 +15,12 @@
   const person = $derived(p.get('person') ?? '');
   const theme = $derived(p.get('theme') ?? '');
   const sort = $derived(p.get('sort') ?? 'recent');
-  let q = $state('');
+  let q = $state((history.state?.libraryQuery as string | undefined) ?? '');
+  $effect(() => {
+    // A filter change creates a new history entry while this page stays mounted.
+    void route.params;
+    if (route.path === '/library') history.replaceState({ ...history.state, libraryQuery: q }, '');
+  });
 
   function setParam(k: string, v: string) {
     const n = new URLSearchParams(p);
@@ -44,7 +49,7 @@
         (!genre || t.genres.includes(genre)) &&
         (!person || t.people.some((x) => x.name === person)) &&
         (!theme || !!t.themes?.includes(theme)) &&
-        (!needle || fold(t.name).includes(needle) || t.people.some((x) => fold(x.name).includes(needle))),
+        (!needle || [t.name, ...t.people.map((x) => x.name), ...(t.themes ?? []), t.note ?? ''].some((x) => fold(x).includes(needle))),
     );
     const cmp: Record<string, (a: Title, b: Title) => number> = {
       recent: (a, b) => b.updatedAt.localeCompare(a.updatedAt),
@@ -53,7 +58,7 @@
       rating: (a, b) => (b.rating ?? -1) - (a.rating ?? -1) || (b.expectation ?? 0) - (a.expectation ?? 0),
       year: (a, b) => (b.year ?? 0) - (a.year ?? 0),
     };
-    return out.sort(cmp[sort] ?? cmp.recent);
+    return out.sort(Object.hasOwn(cmp, sort) ? cmp[sort] : cmp.recent);
   });
 
   const genres = $derived([...new Set(titles.value.flatMap((t) => t.genres))].sort());
@@ -73,7 +78,7 @@
   </div>
   <div class="row filters">
     <label class="sr-only" for="lib-q">Filter</label>
-    <input id="lib-q" type="search" bind:value={q} placeholder="Filter by title or person" />
+    <input id="lib-q" type="search" bind:value={q} placeholder="Title, person, theme or note" />
     <label class="sr-only" for="lib-kind">Type</label>
     <select id="lib-kind" value={kind} onchange={(e) => setParam('kind', e.currentTarget.value)}>
       <option value="all">Films & series</option>

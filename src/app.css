@@ -44,7 +44,7 @@
  * The page scrolls normally (status-bar tap to top, Safari's toolbar collapsing) and the tab bar is
  * position: fixed to the bottom of the viewport. Nothing here sets a height from viewport units.
  */
-html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+html { scroll-padding-block: calc(76px + env(safe-area-inset-top)) calc(76px + env(safe-area-inset-bottom)); -webkit-text-size-adjust: 100%; background: var(--bg); }
 
 /*
  * iOS 26 installed web app with viewport-fit=cover and a black-translucent status bar: while the page is
@@ -59,6 +59,7 @@ html { -webkit-text-size-adjust: 100%; background: var(--bg); }
 }
 
 body {
+  overflow-wrap: anywhere;
   margin: 0;
   background: var(--bg);
   color: var(--text);
@@ -161,7 +162,7 @@ label { display: block; font-size: 0.9rem; color: var(--muted); margin-bottom: 0
   white-space: nowrap;
 }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-button.chip, a.chip { min-height: 36px; font-size: 0.87rem; text-decoration: none; }
+button.chip, a.chip { max-width: 100%; white-space: normal; min-height: 36px; font-size: 0.87rem; text-decoration: none; }
 button.chip { padding: 0.15rem 0.8rem; }
 
 .chip.stream { border-color: var(--ok); color: var(--ok); white-space: normal; }
@@ -173,7 +174,7 @@ button.chip { padding: 0.15rem 0.8rem; }
   gap: 1rem;
 }
 @media (max-width: 480px) {
-  .grid { grid-template-columns: repeat(3, 1fr); gap: 0.6rem; }
+  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
 }
 
 .section { margin: 1.75rem 0; }

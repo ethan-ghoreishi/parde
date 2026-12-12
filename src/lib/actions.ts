@@ -18,7 +18,8 @@ export function persistStorage() {
 }
 
 /** What you set yourself, and only where it differs: leaving something blank that was blank is not clearing it. */
-const edits = (patch: Partial<Title>, cur: Partial<Title>) => USER_FIELDS.filter((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(cur[k]));
+const edits = (patch: Partial<Title>, cur: Partial<Title>) => USER_FIELDS.filter((k) => k in patch && (JSON.stringify(patch[k]) !== JSON.stringify(cur[k]) ||
+  (k === 'status' && patch.resumeMinute !== undefined && patch.resumeMinute !== cur.resumeMinute)));
 
 function newTitle(id: string, meta: Meta, patch: Partial<Title> = {}): Title {
   const t = now();
@@ -119,6 +120,7 @@ async function saveEpisodes(titleId: string, raw: Parameters<typeof toEpisode>[1
   const old = await episodesOf(titleId);
   if (!eps.length && old.length) throw new Error('TVmaze returned an empty schedule. Your last schedule was kept.');
   const listed = new Set(eps.map((e) => e.id));
+  if ((await db.seen.bulkGet([...listed])).some((m) => m && m.titleId !== titleId)) throw new Error('TVmaze returned an episode already marked for another series.');
   if (listed.size !== eps.length || (await db.episodes.bulkGet([...listed])).some((e) => e && e.titleId !== titleId)) throw new Error('TVmaze returned conflicting episode IDs. Your schedule was kept.');
   const missing = old.filter((e) => !listed.has(e.id) && !e.missingSince);
   await db.episodes.bulkPut([...missing.map((e) => ({ ...e, missingSince: now() })), ...eps]);
@@ -213,7 +215,6 @@ export async function refreshTitle(t: Title, deep = false) {
     // Wikidata changes slowly: re-enrich monthly, not on every episode sync.
     const reEnrich = deep || !t.enrichedAt || Date.now() - Date.parse(t.enrichedAt) > 30 * 864e5;
     const enriched = reEnrich ? await enrichShow(meta) : undefined;
-    const kept = { ...meta, ...pickWd(t), critics: [...meta.critics, ...t.critics.filter((c) => c.source !== 'TVmaze')] };
     // A failed (or suddenly empty) Wikidata lookup keeps the people, subjects and scores found before.
     await db.transaction('rw', db.titles, db.episodes, db.seen, db.removed, async () => {
       const cur = await db.titles.get(t.id);
@@ -221,11 +222,20 @@ export async function refreshTitle(t: Title, deep = false) {
         ((cur.syncedAt ?? '') > started && (cur.tvmUpdated ?? 0) >= (meta.tvmUpdated ?? 0))) return;
       const qid = enriched?.qid;
       const agrees = qid && (cur.qid ? qid === cur.qid : !await db.titles.where('qid').equals(qid).count());
-      const full = agrees ? enriched : kept;
-      if (!full) return;
+      // A blank Wikidata reply must not erase the only copy of the critics or linked creators.
+      const wdScores = agrees ? enriched.critics.filter((c) => c.source !== 'TVmaze') : [];
+      const kept = pickWd(cur);
+      const crew = agrees && enriched.people.some((p) => p.qid && p.role !== 'cast')
+        ? enriched.people : kept.people ?? meta.people;
+      const cast = meta.people.filter((p) => p.role === 'cast');
+      const full = {
+        ...meta, ...kept, ...(agrees ? filled(enriched) : {}),
+        critics: [...meta.critics, ...(wdScores.length ? wdScores : cur.critics.filter((c) => c.source !== 'TVmaze'))],
+        people: [...crew.filter((p) => p.role !== 'cast'), ...(cast.length ? cast : cur.people.filter((p) => p.role === 'cast'))],
+      };
       const revived = cur.status === 'watched' && cur.showStatus === 'Ended' && !!full.showStatus && full.showStatus !== 'Ended';
       await saveEpisodes(t.id, episodes);
-      await db.titles.put({ ...cur, ...filled(full), ...(cur.qid ? { qid: cur.qid } : {}), endedOn: full.endedOn, episodeOrders: full.episodeOrders, ...(revived && !cur.edited?.followed ? { followed: true } : {}), syncedAt: now(), enrichedAt: enriched ? now() : cur.enrichedAt });
+      await db.titles.put({ ...cur, ...filled(full), network: meta.network, webChannel: meta.webChannel, channelCountry: meta.channelCountry, ...(cur.qid ? { qid: cur.qid } : {}), endedOn: full.endedOn, episodeOrders: full.episodeOrders, ...(revived && !cur.edited?.followed ? { followed: true } : {}), syncedAt: now(), enrichedAt: enriched ? now() : cur.enrichedAt });
       await reconcile(t.id, false, { justEnded: cur.showStatus !== 'Ended' && full.showStatus === 'Ended' });
     });
   } else if (t.qid) {
@@ -304,6 +314,7 @@ async function runSync(force: boolean): Promise<{ refreshed: number; failed: num
   );
   if (!shows.length) return { refreshed: 0, failed: 0 };
   // A month of changes is 30 KB, and every show is refetched within a month anyway: between them nothing is missed.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { refreshed: 0, failed: shows.length };
   const changed = await showUpdates('month').catch(() => null);
   let refreshed = 0;
   let failed = 0;
@@ -382,17 +393,27 @@ function undoable(titleId: string, change: (t: Title) => Promise<void>): Promise
           await db.seen.put(m);
           await db.removed.delete(key);
         }
-        const laterProgress = [...kept.keys()].some((id) => !expected.has(id));
-        const back = (['status', 'followed', 'finishedAt', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
+        const laterProgress = cur.resumeMinute !== t1.resumeMinute ||
+          (cur.kind === 'film' && stamp(cur, 'status') !== stamp(t1, 'status')) || [...kept.keys()].some((id) => !expected.has(id));
+        const back = (['status', 'followed', 'finishedAt', 'resumeMinute', 'firstWatchedAt', 'hindsight'] as const).filter((k) =>
           (!laterProgress || k === 'followed') && t0[k] !== t1[k] && cur[k] === t1[k] && stamp(cur, k) === stamp(t1, k));
         if (back.length) await update(titleId, Object.fromEntries(back.map((k) => [k, t0[k]])));
       });
   });
 }
 
+export const pauseFilm = (film: Title, minute: number) =>
+  undoable(film.id, async (cur) => {
+    if (cur.kind !== 'film' || cur.addedAt !== film.addedAt || cur.status !== film.status || cur.resumeMinute !== film.resumeMinute)
+      throw new Error('This film changed. Check where you stopped and try again.');
+    if (!Number.isInteger(minute) || minute < 1 || minute > 9999) throw new Error('Enter the minute where you stopped.');
+    await update(cur.id, { status: 'watching', resumeMinute: minute, firstWatchedAt: cur.firstWatchedAt ?? now() });
+  });
+
 export const setStatus = (t: Pick<Title, 'id'>, status: Status, confirmLast?: number) =>
   undoable(t.id, async (cur) => {
     const patch: Partial<Title> = { status };
+    if (cur.kind === 'film' && status !== 'watching') patch.resumeMinute = undefined;
     if (status === 'watched' && !cur.firstWatchedAt) patch.firstWatchedAt = now();
     // Put straight back with nothing recorded about seeing it: a slip of the finger, not a viewing.
     if (status === 'want' && cur.firstWatchedAt && Date.now() - Date.parse(cur.firstWatchedAt) < DAY && !cur.finishedAt && cur.rating === undefined &&
@@ -470,15 +491,21 @@ export function changeDrawn(id: string, reason: string) {
  * Record one viewing. Films become watched; a show's finish is recorded the same way. The dialog's
  * rating and themes are what you left there: clearing one clears it.
  */
-export async function logWatch(t: Pick<Title, 'id'>, opts: { date: string; together: boolean; rating?: number; partnerRating?: number; themes?: string[] }) {
+export async function logWatch(t: Pick<Title, 'id'>, opts: { date: string; together: boolean; rating?: number; partnerRating?: number; themes?: string[] }, opened?: Title) {
   await db.transaction('rw', db.titles, db.watches, db.episodes, db.seen, db.removed, async () => {
     const cur = await db.titles.get(t.id);
     if (!cur) throw new Error(GONE);
+    if (opened && (cur.addedAt !== opened.addedAt || cur.status !== opened.status || cur.resumeMinute !== opened.resumeMinute ||
+      cur.rating !== opened.rating || (opts.together && cur.partnerRating !== opened.partnerRating) ||
+      JSON.stringify(cur.themes) !== JSON.stringify(opened.themes))) {
+      throw new Error('This title changed while you were logging it. Reopen the form to see the latest details.');
+    }
     if (cur.kind === 'show') await mark(t.id, await episodesOf(t.id), true);
     await db.watches.add({ id: uid(), titleId: t.id, date: opts.date, together: opts.together });
     // finishedAt is the latest viewing: logging an older one does not move it back.
     const latest = !cur.finishedAt || opts.date >= cur.finishedAt.slice(0, 10) ? opts.date : cur.finishedAt;
     const patch: Partial<Title> = { status: 'watched', finishedAt: latest, rating: opts.rating, firstWatchedAt: [cur.firstWatchedAt, opts.date].filter((x) => !!x).sort()[0] };
+    if (cur.kind === 'film') patch.resumeMinute = undefined;
     if (opts.together) patch.partnerRating = opts.partnerRating;
     if (opts.themes) patch.themes = opts.themes.length ? opts.themes : undefined;
     await update(t.id, patch);
@@ -619,7 +646,8 @@ async function unmark(titleId: string, ids: number[]) {
 
 export const setSeen = (ep: Episode, on: boolean) =>
   undoable(ep.titleId, async (t) => {
-    const e = on ? await db.episodes.get(ep.id) : undefined;
+    const e = await db.episodes.get(ep.id);
+    if (!e || e.titleId !== ep.titleId || byOrder(e, ep) !== 0) throw new Error('The schedule changed. Check the episode list and try again.');
     if (on && e?.missingSince) throw new Error('This episode is no longer listed by TVmaze.');
     if (on && !(e && canMark(t, e, await episodesOf(ep.titleId)))) throw new Error('This episode is not out yet.');
     await (on ? mark(ep.titleId, [ep]) : unmark(ep.titleId, [ep.id]));
@@ -631,7 +659,7 @@ export const setSeenAll = (titleId: string, eps: Episode[]) =>
   undoable(titleId, async (t) => {
     const current = await db.episodes.bulkGet(eps.map((e) => e.id));
     const all = await episodesOf(titleId);
-    if (current.some((e) => !e || e.titleId !== titleId || !canMark(t, e, all))) throw new Error('The schedule changed. Check the episode list and try again.');
+    if (current.some((e, i) => !e || e.titleId !== titleId || byOrder(e, eps[i]) !== 0 || !canMark(t, e, all))) throw new Error('The schedule changed. Check the episode list and try again.');
     await mark(titleId, eps);
     await reconcile(titleId);
   });

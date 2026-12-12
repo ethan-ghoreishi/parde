@@ -1,7 +1,7 @@
 {
   "name": "parde",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "A private, local-first film and TV companion: collect, choose, track, schedule and reflect. No accounts, no keys, nothing leaves the device except metadata lookups.",
   "scripts": {

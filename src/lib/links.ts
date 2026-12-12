@@ -1,4 +1,10 @@
-import type { Link } from './db';
+import type { Link, Title } from './db';
+
+export function trailerUrl(t: Pick<Title, 'name' | 'year' | 'kind' | 'trailer'>, search = false) {
+  return !search && t.trailer && /^[a-zA-Z0-9_-]{11}$/.test(t.trailer)
+    ? 'https://www.youtube.com/watch?v=' + t.trailer
+    : 'https://www.youtube.com/results?search_query=' + encodeURIComponent([t.name, t.year, t.kind === 'show' && 'season 1', 'official trailer'].filter(Boolean).join(' '));
+}
 
 const TOKEN = /\{(s|e|ss|ee|season|episode)\}/;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -24,6 +30,7 @@ export function cleanUrl(input: string): string | null {
     if (!/^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(s)) return null;
     s = `https://${s}`;
   }
+  if (!/^https?:\/\/[^/?#]/i.test(s) || /[{}]/.test(s.split(/[/?#]/)[2])) return null;
   let u: URL;
   try {
     u = new URL(expand(s, 1, 1));
@@ -31,7 +38,6 @@ export function cleanUrl(input: string): string | null {
     return null;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-  if (isPattern(s.split(/[/?#]/).slice(0, 3).join('/'))) return null;
   if (u.username || u.password || !u.hostname.includes('.') && u.hostname !== 'localhost') return null;
   return s;
 }
@@ -71,7 +77,8 @@ export function suggestPattern(url: string, season: number, episode: number): st
     if (!m) continue;
     const tok = (digits: string, short: string, long: string) => (digits.length > 1 && digits.startsWith('0') ? long : short);
     const replaced = m[1] + tok(m[2], '{s}', '{ss}') + m[3] + tok(m[4], '{e}', '{ee}');
-    return url.slice(0, m.index) + replaced + url.slice(m.index! + m[0].length);
+    const pattern = url.slice(0, m.index) + replaced + url.slice(m.index! + m[0].length);
+    if (expand(pattern, season, episode) === url) return pattern;
   }
   return null;
 }

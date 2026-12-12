@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { trailerUrl } from '../lib/links';
   import { ui, toast, errorText } from '../lib/ui.svelte';
   import { exactTitle, searchFilms, type FilmHit, type PersonHit } from '../lib/api/wiki';
   import { searchShows, type ShowHit } from '../lib/api/tvmaze';
@@ -82,6 +83,7 @@
     if (f.status === 'rejected' && s.status === 'rejected') error = errorText(f.reason);
     else if (f.status === 'rejected') error = `Films and people unavailable just now: ${errorText(f.reason)}`;
     else if (s.status === 'rejected') error = `Series unavailable just now: ${errorText(s.reason)}`;
+    if (f.status === 'fulfilled' && f.value.partial) error = [error, 'Some film or people results are unavailable. Try again later.'].filter(Boolean).join(' ');
   }
 
   async function add(kind: 'film' | 'show', key: string | number, status: Status, trigger: HTMLButtonElement) {
@@ -104,9 +106,6 @@
     ui.searchOpen = false;
     go(titleHref(id).slice(1));
   }
-
-  const trailerSearch = (name: string, year?: number) =>
-    `https://www.youtube.com/results?search_query=${encodeURIComponent(`${name} ${year ?? ''} trailer`)}`;
 </script>
 
 <dialog bind:this={dialog} onclose={() => (ui.searchOpen = false)} aria-labelledby="search-h">
@@ -128,12 +127,12 @@
           <Poster src={poster} {name} size="xs" />
           <div class="info">
             <div class="name">{name}</div>
-            <div class="muted small">{desc}</div>
+            <div class="muted small">{#if year && !desc.includes(String(year))}{year}{desc ? ' · ' : ''}{/if}{desc}</div>
             {#if added[id] === 'want' && own}
               <div class="follow">
                 <span class="small muted">After the trailer, how keen are you?</span>
                 <Scale max={5} value={own.expectation} labels={EXPECTATIONS} onpick={(v) => setExpectation(id, v)} compact />
-                <a class="small" href={own.trailer ? `https://www.youtube.com/watch?v=${own.trailer}` : trailerSearch(name, year)} target="_blank" rel="noopener noreferrer">Watch trailer ↗</a>
+                <a class="small" href={trailerUrl(own)} target="_blank" rel="noopener noreferrer">Watch trailer ↗</a>
               </div>
             {:else if added[id] === 'watching' && own?.kind === 'show'}
               <div class="follow">
@@ -153,6 +152,7 @@
             {:else if busy[key]}
               <span class="small muted">Adding…</span>
             {:else}
+              <a class="btn small" href={trailerUrl({ name, year, kind })} target="_blank" rel="noopener noreferrer">Trailer ↗</a>
               <button class="small primary" onclick={(e) => add(kind, key, 'want', e.currentTarget)}>Want</button>
               {#if kind === 'show'}
                 <button class="small" onclick={(e) => add(kind, key, 'watching', e.currentTarget)}>Watching</button>
@@ -215,7 +215,7 @@
   .sub { margin: 1rem 0 0.4rem; font-size: 0.9rem; color: var(--muted); font-family: var(--sans); text-transform: uppercase; letter-spacing: 0.06em; }
   ul { list-style: none; padding: 0; margin: 0; }
   .hit { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
-  .info { flex: 1; min-width: 0; }
+  .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .name { font-weight: 600; }
   .acts { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; align-items: center; max-width: 45%; }
   .follow { margin-top: 0.4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
@@ -224,6 +224,6 @@
   .people a { display: block; padding: 0.6rem 0; color: var(--text); text-decoration: none; }
   @media (max-width: 520px) {
     .hit { flex-wrap: wrap; }
-    .acts { max-width: none; width: 100%; justify-content: flex-start; padding-left: calc(48px + 0.75rem); }
+    .acts { max-width: none; width: 100%; justify-content: flex-start; padding-left: clamp(0px, 100vw - 370px, 60px); }
   }
 </style>
